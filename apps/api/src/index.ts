@@ -1,28 +1,20 @@
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import dotenv from 'dotenv';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
-import { Pool } from 'pg';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, '../.env') });
-dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+import { env } from './config/env.js';
+import { initDatabase, pool } from './db/postgres.js';
+import { redis } from './db/redis.js';
+import { plotsRoutes } from './routes/plots.js';
 
 const app = Fastify({ logger: true });
 
 await app.register(cors, {
-  origin: true,
-});
-
-const pool = new Pool({
-  connectionString:
-    process.env.DATABASE_URL ||
-    'postgresql://postgres:postgres@localhost:5432/virtual_planet',
+  origin: [env.corsOrigin, 'http://127.0.0.1:5173'],
+  methods: ['GET', 'POST', 'OPTIONS'],
 });
 
 app.addHook('onClose', async () => {
   await pool.end();
+  redis.disconnect();
 });
 
 app.get('/health', async (_request, reply) => {
@@ -44,11 +36,18 @@ app.get('/health', async (_request, reply) => {
   }
 });
 
-const port = Number(process.env.PORT) || 3001;
-const host = process.env.HOST || '0.0.0.0';
+await app.register(plotsRoutes);
 
 try {
-  await app.listen({ port, host });
+  await initDatabase();
+  app.log.info('PostGIS extension and land_plots table ready');
+} catch (error) {
+  app.log.error(error, 'Failed to initialize PostgreSQL/PostGIS schema');
+  process.exit(1);
+}
+
+try {
+  await app.listen({ port: env.port, host: env.host });
 } catch (error) {
   app.log.error(error);
   process.exit(1);

@@ -2,34 +2,123 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { LandPlot } from '@virtual-planet/shared';
 import { PlanetCanvas } from './components/PlanetCanvas';
 import { PlotInspector } from './components/PlotInspector';
-import { createMockSoldPlots, getLandPlotInfo } from './data/mockPlots';
+import {
+  ApiError,
+  claimBetaPlot,
+  fetchPlotDetails,
+  fetchPlots,
+} from './services/plotsApi';
+
+const BETA_TEST_OWNER_ADDRESS = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
+
+function buildDefaultPlot(h3Index: string): LandPlot {
+  return {
+    h3Index,
+    ownerAddress: null,
+    status: 'AVAILABLE',
+    price: '0.05',
+  };
+}
 
 export default function App() {
   const [totalPlots, setTotalPlots] = useState<number>(0);
+  const [occupiedPlots, setOccupiedPlots] = useState<Map<string, LandPlot>>(
+    () => new Map(),
+  );
   const [hoveredH3, setHoveredH3] = useState<string | null>(null);
   const [selectedH3, setSelectedH3] = useState<string | null>(null);
+  const [selectedPlot, setSelectedPlot] = useState<LandPlot | null>(null);
+  const [isLoadingPlot, setIsLoadingPlot] = useState<boolean>(false);
+  const [isClaimingPlot, setIsClaimingPlot] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const soldPlots = useMemo(() => createMockSoldPlots(2), []);
+  useEffect(() => {
+    let active = true;
 
-  const hoveredPlot = useMemo(
-    () => (hoveredH3 ? getLandPlotInfo(hoveredH3, soldPlots) : null),
-    [hoveredH3, soldPlots],
-  );
+    fetchPlots()
+      .then((plots) => {
+        if (!active) return;
+        const map = new Map<string, LandPlot>();
+        for (const plot of plots) {
+          if (plot.status !== 'AVAILABLE' && plot.status !== 'available') {
+            map.set(plot.h3Index, plot);
+          }
+        }
+        setOccupiedPlots(map);
+      })
+      .catch(() => {
+        if (!active) return;
+        setToastMessage(
+          'Não foi possível conectar à API espacial (usando visualização base).',
+        );
+      });
 
-  const selectedPlot = useMemo(
-    () => (selectedH3 ? getLandPlotInfo(selectedH3, soldPlots) : null),
-    [selectedH3, soldPlots],
-  );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const hoveredPlot = useMemo(() => {
+    if (!hoveredH3) return null;
+    return occupiedPlots.get(hoveredH3) ?? buildDefaultPlot(hoveredH3);
+  }, [hoveredH3, occupiedPlots]);
 
   const handleGridReady = useCallback((count: number) => {
     setTotalPlots(count);
   }, []);
 
-  const handleBuyAttempt = useCallback((plot: LandPlot) => {
-    setToastMessage(
-      `Lote ${plot.h3Index} selecionado. A compra on-chain será ativada nos próximos passos.`,
-    );
+  const handleSelectPlot = useCallback(
+    async (h3Index: string) => {
+      setSelectedH3(h3Index);
+      setSelectedPlot(occupiedPlots.get(h3Index) ?? buildDefaultPlot(h3Index));
+      setIsLoadingPlot(true);
+
+      try {
+        const freshPlot = await fetchPlotDetails(h3Index);
+        setSelectedPlot(freshPlot);
+        if (freshPlot.status !== 'AVAILABLE' && freshPlot.status !== 'available') {
+          setOccupiedPlots((prev) => {
+            const next = new Map(prev);
+            next.set(h3Index, freshPlot);
+            return next;
+          });
+        }
+      } catch {
+        setToastMessage('Erro ao consultar detalhes atualizados do lote.');
+      } finally {
+        setIsLoadingPlot(false);
+      }
+    },
+    [occupiedPlots],
+  );
+
+  const handleBuyAttempt = useCallback(async (plot: LandPlot) => {
+    setIsClaimingPlot(true);
+
+    try {
+      const claimedPlot = await claimBetaPlot(
+        plot.h3Index,
+        BETA_TEST_OWNER_ADDRESS,
+      );
+
+      setOccupiedPlots((prev) => {
+        const next = new Map(prev);
+        next.set(claimedPlot.h3Index, claimedPlot);
+        return next;
+      });
+      setSelectedPlot(claimedPlot);
+      setToastMessage(
+        `Lote ${claimedPlot.h3Index} adquirido com sucesso (modo Beta)!`,
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setToastMessage('Este lote já foi adquirido por outro explorador.');
+      } else {
+        setToastMessage('Falha ao registrar a compra do lote na API.');
+      }
+    } finally {
+      setIsClaimingPlot(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -44,11 +133,11 @@ export default function App() {
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#050816] text-slate-100">
       <PlanetCanvas
-        soldPlots={soldPlots}
+        soldPlots={occupiedPlots}
         hoveredH3={hoveredH3}
         selectedH3={selectedH3}
         onHoverChange={setHoveredH3}
-        onSelectPlot={setSelectedH3}
+        onSelectPlot={handleSelectPlot}
         onGridReady={handleGridReady}
       />
 
@@ -68,7 +157,7 @@ export default function App() {
           <span className="mx-2 text-slate-600">•</span>
           Ocupados:{' '}
           <span className="font-mono font-medium text-purple-300">
-            {soldPlots.size}
+            {occupiedPlots.size}
           </span>
         </p>
       </header>
@@ -98,11 +187,16 @@ export default function App() {
       {/* Painel Lateral de Inspeção */}
       <PlotInspector
         plot={selectedPlot}
-        onClose={() => setSelectedH3(null)}
+        isLoading={isLoadingPlot}
+        isClaiming={isClaimingPlot}
+        onClose={() => {
+          setSelectedH3(null);
+          setSelectedPlot(null);
+        }}
         onBuyAttempt={handleBuyAttempt}
       />
 
-      {/* Toast / Aviso de compra on-chain */}
+      {/* Toast / Aviso */}
       {toastMessage && (
         <div
           role="status"

@@ -1,6 +1,7 @@
 export type LandPlotStatus =
   | 'AVAILABLE'
   | 'SOLD'
+  | 'RESERVED'
   | 'available'
   | 'for_sale'
   | 'owned'
@@ -11,4 +12,9 @@ export interface LandPlot {
   ownerAddress: string | null;
   status: LandPlotStatus;
   price: string;
+  center?: {
+    lat: number;
+    lng: number;
+  };
+  updatedAt?: string;
 }

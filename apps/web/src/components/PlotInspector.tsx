@@ -4,6 +4,8 @@ import type { LandPlot } from '@virtual-planet/shared';
 
 export interface PlotInspectorProps {
   plot: LandPlot | null;
+  isLoading?: boolean;
+  isClaiming?: boolean;
   onClose: () => void;
   onBuyAttempt: (plot: LandPlot) => void;
 }
@@ -15,6 +17,8 @@ function shortenAddress(address: string): string {
 
 export function PlotInspector({
   plot,
+  isLoading = false,
+  isClaiming = false,
   onClose,
   onBuyAttempt,
 }: PlotInspectorProps) {
@@ -158,15 +162,21 @@ export function PlotInspector({
       <div className="mt-5 border-t border-slate-800/80 pt-4">
         <button
           type="button"
-          disabled={!isAvailable}
+          disabled={!isAvailable || isLoading || isClaiming}
           onClick={() => onBuyAttempt(plot)}
           className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-            isAvailable
+            isAvailable && !isLoading && !isClaiming
               ? 'bg-sky-500 text-slate-950 shadow-[0_0_20px_rgba(14,165,233,0.35)] hover:bg-sky-400'
               : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-500'
           }`}
         >
-          {isAvailable ? 'Comprar Terreno' : 'Terreno Ocupado'}
+          {isLoading
+            ? 'Sincronizando lote...'
+            : isClaiming
+              ? 'Registrando no PostGIS...'
+              : isAvailable
+                ? 'Comprar Terreno'
+                : 'Terreno Ocupado'}
         </button>
       </div>
     </aside>
