@@ -2,9 +2,15 @@ import { useMemo } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Stars } from '@react-three/drei';
 import * as THREE from 'three';
+import type { LandPlot } from '@virtual-planet/shared';
 import { H3PlanetGrid } from './H3PlanetGrid';
 
 export interface PlanetCanvasProps {
+  soldPlots: Map<string, LandPlot>;
+  hoveredH3: string | null;
+  selectedH3: string | null;
+  onHoverChange: (h3Index: string | null) => void;
+  onSelectPlot: (h3Index: string) => void;
   onGridReady?: (totalCells: number) => void;
 }
 
@@ -64,7 +70,14 @@ function PlanetCore() {
   );
 }
 
-export function PlanetCanvas({ onGridReady }: PlanetCanvasProps) {
+export function PlanetCanvas({
+  soldPlots,
+  hoveredH3,
+  selectedH3,
+  onHoverChange,
+  onSelectPlot,
+  onGridReady,
+}: PlanetCanvasProps) {
   return (
     <div className="h-screen w-screen bg-[#050816]">
       <Canvas
@@ -98,7 +111,16 @@ export function PlanetCanvas({ onGridReady }: PlanetCanvasProps) {
         />
 
         <PlanetCore />
-        <H3PlanetGrid radius={2.01} resolution={2} onGridReady={onGridReady} />
+        <H3PlanetGrid
+          radius={2.01}
+          resolution={2}
+          soldPlots={soldPlots}
+          hoveredH3={hoveredH3}
+          selectedH3={selectedH3}
+          onHoverChange={onHoverChange}
+          onSelectPlot={onSelectPlot}
+          onGridReady={onGridReady}
+        />
 
         <OrbitControls
           enableDamping

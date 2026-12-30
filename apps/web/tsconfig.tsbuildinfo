@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/wagmi.ts","./src/components/h3planetgrid.tsx","./src/components/planetcanvas.tsx","./src/utils/geo.ts"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/wagmi.ts","./src/components/h3planetgrid.tsx","./src/components/planetcanvas.tsx","./src/components/plotinspector.tsx","./src/data/mockplots.ts","./src/utils/geo.ts"],"version":"5.9.3"}
