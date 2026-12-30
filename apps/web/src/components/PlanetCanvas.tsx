@@ -5,10 +5,11 @@ import { cellToLatLng } from 'h3-js';
 import * as THREE from 'three';
 import type { LandPlot } from '@virtual-planet/shared';
 import { latLngToVector3 } from '../utils/geo';
-import { H3PlanetGrid, type GridViewMode } from './H3PlanetGrid';
+import { H3PlanetGrid, type GridFilters, type GridViewMode } from './H3PlanetGrid';
 
 export interface PlanetCanvasProps {
   viewMode: GridViewMode;
+  filters: GridFilters;
   soldPlots: Map<string, LandPlot>;
   hoveredH3: string | null;
   selectedH3: string | null;
@@ -17,6 +18,7 @@ export interface PlanetCanvasProps {
   onHoverChange: (h3Index: string | null) => void;
   onSelectPlot: (h3Index: string) => void;
   onGridReady?: (totalCells: number) => void;
+  onFilteredCountChange?: (count: number) => void;
 }
 
 const atmosphereVertexShader = /* glsl */ `
@@ -175,6 +177,7 @@ function OrbitalCameraRig({
 
 export function PlanetCanvas({
   viewMode,
+  filters,
   soldPlots,
   hoveredH3,
   selectedH3,
@@ -183,6 +186,7 @@ export function PlanetCanvas({
   onHoverChange,
   onSelectPlot,
   onGridReady,
+  onFilteredCountChange,
 }: PlanetCanvasProps) {
   return (
     <div className="h-screen w-screen bg-[#050816]">
@@ -221,12 +225,14 @@ export function PlanetCanvas({
           radius={2.01}
           resolution={2}
           viewMode={viewMode}
+          filters={filters}
           soldPlots={soldPlots}
           hoveredH3={hoveredH3}
           selectedH3={selectedH3}
           onHoverChange={onHoverChange}
           onSelectPlot={onSelectPlot}
           onGridReady={onGridReady}
+          onFilteredCountChange={onFilteredCountChange}
         />
 
         <OrbitalCameraRig

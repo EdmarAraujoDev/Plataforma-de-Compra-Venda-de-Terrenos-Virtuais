@@ -4,7 +4,10 @@ import type {
   BuyListingResponse,
   LandPlot,
   MarketplaceListing,
+  PlanetEconomyStats,
   PlanetStats,
+  PlotActivityItem,
+  PlotSearchResult,
   PlotTransaction,
   UpdatePlotCustomizationInput,
 } from '@virtual-planet/shared';
@@ -94,6 +97,42 @@ export async function fetchPlanetStats(): Promise<PlanetStats> {
     );
   }
   return (await response.json()) as PlanetStats;
+}
+
+export async function fetchPlanetEconomy(): Promise<PlanetEconomyStats> {
+  const response = await fetch(`${API_BASE_URL}/api/planet/economy`);
+  if (!response.ok) {
+    throw new ApiError(
+      'Falha ao carregar painel econômico do planeta',
+      response.status,
+    );
+  }
+  return (await response.json()) as PlanetEconomyStats;
+}
+
+export async function fetchPlanetActivity(
+  limit = 20,
+): Promise<PlotActivityItem[]> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/planet/activity?limit=${limit}`,
+  );
+  if (!response.ok) {
+    throw new ApiError(
+      'Falha ao carregar atividade recente do planeta',
+      response.status,
+    );
+  }
+  return (await response.json()) as PlotActivityItem[];
+}
+
+export async function searchPlots(query: string): Promise<PlotSearchResult[]> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/plots/search?q=${encodeURIComponent(query)}`,
+  );
+  if (!response.ok) {
+    throw new ApiError('Falha ao buscar lotes', response.status);
+  }
+  return (await response.json()) as PlotSearchResult[];
 }
 
 export async function fetchPlots(): Promise<LandPlot[]> {

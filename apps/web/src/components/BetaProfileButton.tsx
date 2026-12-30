@@ -9,6 +9,7 @@ export interface BetaProfileButtonProps {
   isMarketplaceOpen: boolean;
   onToggleMyPlots: () => void;
   onToggleMarketplace: () => void;
+  onOpenEconomy: () => void;
   onNotify?: (message: string) => void;
 }
 
@@ -25,6 +26,7 @@ export function BetaProfileButton({
   isMarketplaceOpen,
   onToggleMyPlots,
   onToggleMarketplace,
+  onOpenEconomy,
   onNotify,
 }: BetaProfileButtonProps) {
   const { user, openAuthModal, signOut, requestFaucet } = useBetaSession();
@@ -54,6 +56,14 @@ export function BetaProfileButton({
   if (!user) {
     return (
       <div className="fixed right-5 top-5 z-10 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenEconomy}
+          className="rounded-xl border border-slate-700/80 bg-slate-950/80 px-3 py-2.5 text-xs font-semibold text-slate-200 shadow-lg backdrop-blur-md transition hover:border-sky-500/40"
+        >
+          Economia
+        </button>
+
         <button
           type="button"
           onClick={onToggleMarketplace}
@@ -96,6 +106,14 @@ export function BetaProfileButton({
           {isRequestingFaucet ? '...' : '+1 Beta'}
         </button>
       </div>
+
+      <button
+        type="button"
+        onClick={onOpenEconomy}
+        className="rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 font-medium text-slate-200 transition hover:border-sky-500/40 hover:text-sky-200"
+      >
+        Economia
+      </button>
 
       <button
         type="button"

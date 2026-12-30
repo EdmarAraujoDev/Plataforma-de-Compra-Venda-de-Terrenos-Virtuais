@@ -10,7 +10,7 @@ import { env } from '../config/env.js';
 import { pool } from '../db/postgres.js';
 import {
   getCachedListings,
-  invalidatePlotsCache,
+  invalidatePlanetCaches,
   setCachedListings,
   type ListingsSort,
 } from '../db/redis.js';
@@ -187,7 +187,7 @@ export async function marketplaceRoutes(app: FastifyInstance): Promise<void> {
         [crypto.randomUUID(), h3Index, user.walletAddress, normalizedPrice],
       );
 
-      await invalidatePlotsCache();
+      await invalidatePlanetCaches();
 
       const created = insertRes.rows[0];
       const listing = mapListingRow({
@@ -265,7 +265,7 @@ export async function marketplaceRoutes(app: FastifyInstance): Promise<void> {
         [activeRes.rows[0].id],
       );
 
-      await invalidatePlotsCache();
+      await invalidatePlanetCaches();
       return reply.status(200).send({ ok: true, h3Index });
     },
   );
@@ -477,7 +477,7 @@ export async function marketplaceRoutes(app: FastifyInstance): Promise<void> {
         );
 
         await client.query('COMMIT');
-        await invalidatePlotsCache();
+        await invalidatePlanetCaches();
 
         const updatedPlotRes = await pool.query<LandPlotRow>(
           `

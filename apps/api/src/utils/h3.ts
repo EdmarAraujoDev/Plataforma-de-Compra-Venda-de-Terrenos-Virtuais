@@ -7,6 +7,8 @@ import {
 } from 'h3-js';
 import {
   computePlotMetadata,
+  type LandBiome,
+  type LandRarity,
   type PlotMetadata,
   type ReleasePhase,
 } from '@virtual-planet/shared';
@@ -49,6 +51,8 @@ export interface StaticPlanetCounts {
   phase2Total: number;
   phase3Total: number;
   oceanTotal: number;
+  phase1ByRarity: Record<LandRarity, number>;
+  phase1ByBiome: Record<Exclude<LandBiome, 'OCEAN'>, number>;
 }
 
 let cachedCounts: StaticPlanetCounts | null = null;
@@ -63,6 +67,19 @@ export function getStaticPlanetCounts(
   let phase3Total = 0;
   let oceanTotal = 0;
 
+  const phase1ByRarity: Record<LandRarity, number> = {
+    COMMON: 0,
+    RARE: 0,
+    EPIC: 0,
+  };
+
+  const phase1ByBiome: Record<Exclude<LandBiome, 'OCEAN'>, number> = {
+    PLAINS: 0,
+    FOREST: 0,
+    DESERT: 0,
+    MOUNTAIN: 0,
+  };
+
   for (const rootCell of getRes0Cells()) {
     for (const h3Index of cellToChildren(rootCell, 2)) {
       const meta = getPlotMetadata(h3Index, activeReleasePhase);
@@ -70,6 +87,8 @@ export function getStaticPlanetCounts(
         oceanTotal++;
       } else if (meta.releasePhase === 1) {
         phase1Total++;
+        phase1ByRarity[meta.rarity]++;
+        phase1ByBiome[meta.biome]++;
       } else if (meta.releasePhase === 2) {
         phase2Total++;
       } else {
@@ -78,6 +97,13 @@ export function getStaticPlanetCounts(
     }
   }
 
-  cachedCounts = { phase1Total, phase2Total, phase3Total, oceanTotal };
+  cachedCounts = {
+    phase1Total,
+    phase2Total,
+    phase3Total,
+    oceanTotal,
+    phase1ByRarity,
+    phase1ByBiome,
+  };
   return cachedCounts;
 }

@@ -8,11 +8,17 @@ import {
 } from '@virtual-planet/shared';
 import { BetaAuthModal } from './components/BetaAuthModal';
 import { BetaProfileButton } from './components/BetaProfileButton';
-import type { GridViewMode } from './components/H3PlanetGrid';
+import { EconomyModal } from './components/EconomyModal';
+import {
+  DEFAULT_GRID_FILTERS,
+  type GridFilters,
+  type GridViewMode,
+} from './components/H3PlanetGrid';
 import { MarketplaceDrawer } from './components/MarketplaceDrawer';
 import { MyPlotsDrawer } from './components/MyPlotsDrawer';
 import { PlanetCanvas } from './components/PlanetCanvas';
 import { PlotInspector } from './components/PlotInspector';
+import { PlotSearchBar } from './components/PlotSearchBar';
 import { useBetaSession } from './contexts/BetaSessionContext';
 import {
   fetchMarketplaceListings,
@@ -58,6 +64,9 @@ export default function App() {
 
   const [totalPlots, setTotalPlots] = useState<number>(0);
   const [viewMode, setViewMode] = useState<GridViewMode>('biomes');
+  const [filters, setFilters] = useState<GridFilters>(DEFAULT_GRID_FILTERS);
+  const [isFiltersOpen, setIsFiltersOpen] = useState<boolean>(false);
+  const [filteredCount, setFilteredCount] = useState<number>(0);
   const [occupiedPlots, setOccupiedPlots] = useState<Map<string, LandPlot>>(
     () => new Map(),
   );
@@ -67,6 +76,7 @@ export default function App() {
     useState<MarketplaceSort>('recent');
   const [isMyPlotsOpen, setIsMyPlotsOpen] = useState<boolean>(false);
   const [isMarketplaceOpen, setIsMarketplaceOpen] = useState<boolean>(false);
+  const [isEconomyOpen, setIsEconomyOpen] = useState<boolean>(false);
   const [planetStats, setPlanetStats] = useState<PlanetStats | null>(null);
   const [hoveredH3, setHoveredH3] = useState<string | null>(null);
   const [selectedH3, setSelectedH3] = useState<string | null>(null);
@@ -75,11 +85,16 @@ export default function App() {
   const [isLoadingPlot, setIsLoadingPlot] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  const hasActiveFilter =
+    filters.status !== 'ALL' ||
+    filters.phase !== 'ALL' ||
+    filters.rarity !== 'ALL';
+
   const refreshStats = useCallback(() => {
     fetchPlanetStats()
       .then((stats) => setPlanetStats(stats))
       .catch(() => {
-        // Ignora erro silenciosamente caso API esteja offline
+        // Ignora erro silenciosamente
       });
   }, []);
 
@@ -248,6 +263,7 @@ export default function App() {
     <main className="relative h-screen w-screen overflow-hidden bg-[#050816] text-slate-100">
       <PlanetCanvas
         viewMode={viewMode}
+        filters={filters}
         soldPlots={occupiedPlots}
         hoveredH3={hoveredH3}
         selectedH3={selectedH3}
@@ -256,6 +272,7 @@ export default function App() {
         onHoverChange={setHoveredH3}
         onSelectPlot={(h3Index) => void handleSelectPlot(h3Index, false)}
         onGridReady={handleGridReady}
+        onFilteredCountChange={setFilteredCount}
       />
 
       {/* HUD Superior Esquerdo: Título + Indicador de Escassez */}
@@ -315,33 +332,122 @@ export default function App() {
         </section>
       </div>
 
-      {/* Camadas rápidas no HUD (Centro Superior) */}
-      <nav
-        aria-label="Camadas do planeta"
-        className="fixed left-1/2 top-5 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-xl border border-slate-800/90 bg-slate-950/80 p-1 shadow-lg backdrop-blur-md lg:flex"
-      >
-        {VIEW_MODES.map((mode) => {
-          const active = viewMode === mode.id;
-          return (
-            <button
-              key={mode.id}
-              type="button"
-              onClick={() => setViewMode(mode.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                active
-                  ? mode.id === 'market'
-                    ? 'bg-emerald-500/20 text-emerald-300 shadow-[inset_0_0_0_1px_rgba(34,197,94,0.4)]'
-                    : 'bg-sky-500/20 text-sky-300 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)]'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {mode.label}
-            </button>
-          );
-        })}
-      </nav>
+      {/* HUD Centro Superior: Busca + Camadas + Filtros combinados */}
+      <div className="fixed left-1/2 top-5 z-10 hidden -translate-x-1/2 flex-col items-center gap-2 lg:flex">
+        <div className="flex items-center gap-2">
+          <PlotSearchBar
+            onSelectResult={(h3Index) => void handleSelectPlot(h3Index, true)}
+          />
 
-      {/* HUD Superior Direito (Perfil Beta + Mercado + Saldo) */}
+          <nav
+            aria-label="Camadas do planeta"
+            className="flex items-center gap-1 rounded-xl border border-slate-800/90 bg-slate-950/85 p-1 shadow-lg backdrop-blur-md"
+          >
+            {VIEW_MODES.map((mode) => {
+              const active = viewMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setViewMode(mode.id)}
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                    active
+                      ? mode.id === 'market'
+                        ? 'bg-emerald-500/20 text-emerald-300 shadow-[inset_0_0_0_1px_rgba(34,197,94,0.4)]'
+                        : 'bg-sky-500/20 text-sky-300 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)]'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <button
+            type="button"
+            onClick={() => setIsFiltersOpen((prev) => !prev)}
+            className={`rounded-xl border px-3 py-2 text-xs font-medium shadow-lg backdrop-blur-md transition ${
+              isFiltersOpen || hasActiveFilter
+                ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
+                : 'border-slate-800/90 bg-slate-950/85 text-slate-300 hover:border-slate-700'
+            }`}
+          >
+            Filtros{hasActiveFilter ? ` (${filteredCount})` : ''}
+          </button>
+        </div>
+
+        {/* Barra de Filtros Combinados */}
+        {isFiltersOpen && (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800/90 bg-slate-950/90 px-3 py-2 text-[11px] shadow-xl">
+            <select
+              aria-label="Filtrar por status"
+              value={filters.status}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  status: e.target.value as GridFilters['status'],
+                }))
+              }
+              className="rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-200 outline-none"
+            >
+              <option value="ALL">Status: Todos</option>
+              <option value="AVAILABLE">Disponíveis</option>
+              <option value="SOLD">Ocupados</option>
+              <option value="LISTED">À venda</option>
+            </select>
+
+            <select
+              aria-label="Filtrar por fase"
+              value={filters.phase}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  phase: e.target.value as GridFilters['phase'],
+                }))
+              }
+              className="rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-200 outline-none"
+            >
+              <option value="ALL">Fase: Todas</option>
+              <option value="PHASE_1">Fase 1</option>
+              <option value="PHASE_2_3">Fases 2-3</option>
+            </select>
+
+            <select
+              aria-label="Filtrar por raridade"
+              value={filters.rarity}
+              onChange={(e) =>
+                setFilters((prev) => ({
+                  ...prev,
+                  rarity: e.target.value as GridFilters['rarity'],
+                }))
+              }
+              className="rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-slate-200 outline-none"
+            >
+              <option value="ALL">Raridade: Todas</option>
+              <option value="COMMON">COMMON</option>
+              <option value="RARE">RARE</option>
+              <option value="EPIC">EPIC</option>
+            </select>
+
+            <span className="font-mono text-slate-400">
+              {filteredCount.toLocaleString('pt-BR')} lotes destacados
+            </span>
+
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={() => setFilters(DEFAULT_GRID_FILTERS)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 font-medium text-slate-200 hover:text-white"
+              >
+                Limpar
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* HUD Superior Direito (Perfil Beta + Mercado + Economia + Saldo) */}
       <BetaProfileButton
         myPlotsCount={myPlots.length}
         listingsCount={listings.length}
@@ -355,6 +461,7 @@ export default function App() {
           setIsMarketplaceOpen((prev) => !prev);
           setIsMyPlotsOpen(false);
         }}
+        onOpenEconomy={() => setIsEconomyOpen(true)}
         onNotify={(msg) => setToastMessage(msg)}
       />
 
@@ -432,6 +539,13 @@ export default function App() {
         onPlotUpdated={handlePlotUpdated}
         onMarketplaceChanged={() => refreshListings()}
         onSecondaryPurchase={handleSecondaryPurchase}
+      />
+
+      {/* Modal Econômico */}
+      <EconomyModal
+        isOpen={isEconomyOpen}
+        onClose={() => setIsEconomyOpen(false)}
+        onSelectPlot={(h3Index) => void handleSelectPlot(h3Index, true)}
       />
 
       {/* Modal de Sessão Beta */}

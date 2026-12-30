@@ -17,16 +17,30 @@ import { latLngToVector3 } from '../utils/geo';
 
 export type GridViewMode = 'biomes' | 'phases' | 'rarity' | 'market';
 
+export interface GridFilters {
+  status: 'ALL' | 'AVAILABLE' | 'SOLD' | 'LISTED';
+  phase: 'ALL' | 'PHASE_1' | 'PHASE_2_3';
+  rarity: 'ALL' | 'COMMON' | 'RARE' | 'EPIC';
+}
+
+export const DEFAULT_GRID_FILTERS: GridFilters = {
+  status: 'ALL',
+  phase: 'ALL',
+  rarity: 'ALL',
+};
+
 export interface H3PlanetGridProps {
   radius?: number;
   resolution?: number;
   viewMode: GridViewMode;
+  filters: GridFilters;
   soldPlots: Map<string, LandPlot>;
   hoveredH3: string | null;
   selectedH3: string | null;
   onHoverChange: (h3Index: string | null) => void;
   onSelectPlot: (h3Index: string) => void;
   onGridReady?: (totalCells: number) => void;
+  onFilteredCountChange?: (count: number) => void;
 }
 
 interface CellVertexRange {
@@ -60,7 +74,40 @@ const PALETTE = {
   sold: new THREE.Color('#c084fc'),
   marketListed: new THREE.Color('#22c55e'),
   marketSoldMuted: new THREE.Color('#6b21a8'),
+  filteredOut: new THREE.Color('#0b1222'),
+  highlightBoost: new THREE.Color('#ffffff'),
 };
+
+function matchesFilters(
+  meta: PlotMetadata,
+  soldPlot: LandPlot | undefined,
+  filters: GridFilters,
+): boolean {
+  if (meta.biome === 'OCEAN') return false;
+
+  if (filters.status === 'AVAILABLE' && (soldPlot || meta.locked)) {
+    return false;
+  }
+  if (filters.status === 'SOLD' && !soldPlot) {
+    return false;
+  }
+  if (filters.status === 'LISTED' && !soldPlot?.listing) {
+    return false;
+  }
+
+  if (filters.phase === 'PHASE_1' && meta.releasePhase !== 1) {
+    return false;
+  }
+  if (filters.phase === 'PHASE_2_3' && meta.releasePhase === 1) {
+    return false;
+  }
+
+  if (filters.rarity !== 'ALL' && meta.rarity !== filters.rarity) {
+    return false;
+  }
+
+  return true;
+}
 
 function getCellColor(
   meta: PlotMetadata,
@@ -301,12 +348,14 @@ export function H3PlanetGrid({
   radius = 2.01,
   resolution = 2,
   viewMode,
+  filters,
   soldPlots,
   hoveredH3,
   selectedH3,
   onHoverChange,
   onSelectPlot,
   onGridReady,
+  onFilteredCountChange,
 }: H3PlanetGridProps) {
   const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
 
@@ -406,15 +455,41 @@ export function H3PlanetGrid({
     ) as THREE.BufferAttribute;
     const array = colorAttr.array as Float32Array;
     const customColorCache = new Map<string, THREE.Color>();
+    const boostedColor = new THREE.Color();
+
+    const hasActiveFilter =
+      filters.status !== 'ALL' ||
+      filters.phase !== 'ALL' ||
+      filters.rarity !== 'ALL';
+
+    let matchedCount = 0;
 
     for (const range of cellRanges) {
       const soldPlot = soldPlots.get(range.h3Index);
-      const color = getCellColor(
-        range.meta,
-        soldPlot,
-        viewMode,
-        customColorCache,
-      );
+      let color: THREE.Color;
+
+      if (hasActiveFilter) {
+        if (range.meta.biome === 'OCEAN') {
+          color = PALETTE.ocean;
+        } else if (matchesFilters(range.meta, soldPlot, filters)) {
+          matchedCount++;
+          const base = getCellColor(
+            range.meta,
+            soldPlot,
+            viewMode,
+            customColorCache,
+          );
+          boostedColor.copy(base).lerp(PALETTE.highlightBoost, 0.14);
+          color = boostedColor;
+        } else {
+          color = PALETTE.filteredOut;
+        }
+      } else {
+        if (range.meta.biome !== 'OCEAN') {
+          matchedCount++;
+        }
+        color = getCellColor(range.meta, soldPlot, viewMode, customColorCache);
+      }
 
       for (let v = 0; v < range.vertexCount; v++) {
         const idx = (range.startVertex + v) * 3;
@@ -425,7 +500,15 @@ export function H3PlanetGrid({
     }
 
     colorAttr.needsUpdate = true;
-  }, [fillGeometry, cellRanges, soldPlots, viewMode]);
+    onFilteredCountChange?.(matchedCount);
+  }, [
+    fillGeometry,
+    cellRanges,
+    soldPlots,
+    viewMode,
+    filters,
+    onFilteredCountChange,
+  ]);
 
   useEffect(() => {
     onGridReady?.(totalCells);

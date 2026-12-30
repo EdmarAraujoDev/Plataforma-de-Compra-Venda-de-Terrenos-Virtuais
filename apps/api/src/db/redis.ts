@@ -7,12 +7,21 @@ export const PLOTS_CACHE_TTL_SECONDS = 30;
 export const PLANET_STATS_CACHE_KEY = 'planet:stats';
 export const PLANET_STATS_CACHE_TTL_SECONDS = 15;
 
+export const ECONOMY_CACHE_KEY = 'planet:economy';
+export const ECONOMY_CACHE_TTL_SECONDS = 15;
+
+export const ACTIVITY_CACHE_TTL_SECONDS = 10;
+
 export const LISTINGS_CACHE_TTL_SECONDS = 15;
 const LISTINGS_SORTS = ['recent', 'price_asc', 'price_desc'] as const;
 export type ListingsSort = (typeof LISTINGS_SORTS)[number];
 
 export function getListingsCacheKey(sort: ListingsSort): string {
   return `marketplace:listings:${sort}`;
+}
+
+export function getActivityCacheKey(limit: number): string {
+  return `planet:activity:${limit}`;
 }
 
 export const redis = new Redis(env.redisUrl, {
@@ -28,77 +37,64 @@ redis.on('error', (error) => {
   console.warn('[Redis] Connection warning:', error.message);
 });
 
-export async function getCachedPlots(): Promise<string | null> {
+async function safeGet(key: string): Promise<string | null> {
   try {
-    return await redis.get(PLOTS_CACHE_KEY);
+    return await redis.get(key);
   } catch {
     return null;
   }
 }
 
-export async function setCachedPlots(payload: string): Promise<void> {
-  try {
-    await redis.set(PLOTS_CACHE_KEY, payload, 'EX', PLOTS_CACHE_TTL_SECONDS);
-  } catch {
-    // Cache fail-open
-  }
-}
-
-export async function getCachedPlanetStats(): Promise<string | null> {
-  try {
-    return await redis.get(PLANET_STATS_CACHE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export async function setCachedPlanetStats(payload: string): Promise<void> {
-  try {
-    await redis.set(
-      PLANET_STATS_CACHE_KEY,
-      payload,
-      'EX',
-      PLANET_STATS_CACHE_TTL_SECONDS,
-    );
-  } catch {
-    // Cache fail-open
-  }
-}
-
-export async function getCachedListings(
-  sort: ListingsSort,
-): Promise<string | null> {
-  try {
-    return await redis.get(getListingsCacheKey(sort));
-  } catch {
-    return null;
-  }
-}
-
-export async function setCachedListings(
-  sort: ListingsSort,
+async function safeSet(
+  key: string,
   payload: string,
+  ttlSeconds: number,
 ): Promise<void> {
   try {
-    await redis.set(
-      getListingsCacheKey(sort),
-      payload,
-      'EX',
-      LISTINGS_CACHE_TTL_SECONDS,
-    );
+    await redis.set(key, payload, 'EX', ttlSeconds);
   } catch {
     // Cache fail-open
   }
 }
 
-export async function invalidatePlotsCache(): Promise<void> {
+export const getCachedPlots = () => safeGet(PLOTS_CACHE_KEY);
+export const setCachedPlots = (payload: string) =>
+  safeSet(PLOTS_CACHE_KEY, payload, PLOTS_CACHE_TTL_SECONDS);
+
+export const getCachedPlanetStats = () => safeGet(PLANET_STATS_CACHE_KEY);
+export const setCachedPlanetStats = (payload: string) =>
+  safeSet(PLANET_STATS_CACHE_KEY, payload, PLANET_STATS_CACHE_TTL_SECONDS);
+
+export const getCachedEconomy = () => safeGet(ECONOMY_CACHE_KEY);
+export const setCachedEconomy = (payload: string) =>
+  safeSet(ECONOMY_CACHE_KEY, payload, ECONOMY_CACHE_TTL_SECONDS);
+
+export const getCachedActivity = (limit: number) =>
+  safeGet(getActivityCacheKey(limit));
+export const setCachedActivity = (limit: number, payload: string) =>
+  safeSet(getActivityCacheKey(limit), payload, ACTIVITY_CACHE_TTL_SECONDS);
+
+export const getCachedListings = (sort: ListingsSort) =>
+  safeGet(getListingsCacheKey(sort));
+export const setCachedListings = (sort: ListingsSort, payload: string) =>
+  safeSet(getListingsCacheKey(sort), payload, LISTINGS_CACHE_TTL_SECONDS);
+
+export async function invalidatePlanetCaches(): Promise<void> {
   try {
-    await redis.del(
+    const activityKeys = await redis.keys('planet:activity:*');
+    const keys = [
       PLOTS_CACHE_KEY,
       PLANET_STATS_CACHE_KEY,
+      ECONOMY_CACHE_KEY,
       ...LISTINGS_SORTS.map(getListingsCacheKey),
-    );
+      ...activityKeys,
+    ];
+    if (keys.length > 0) {
+      await redis.del(...keys);
+    }
   } catch {
     // Cache fail-open
   }
 }
+
+export const invalidatePlotsCache = invalidatePlanetCaches;

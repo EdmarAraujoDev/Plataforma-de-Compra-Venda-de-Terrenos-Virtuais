@@ -12,9 +12,16 @@ import { baseSepolia, hardhat } from 'viem/chains';
 import {
   h3IndexToUint64,
   PLANET_LAND_ABI,
+  type EconomyBiomeBreakdown,
+  type EconomyRarityBreakdown,
+  type LandBiome,
   type LandPlot,
   type LandPlotStatus,
+  type LandRarity,
+  type PlanetEconomyStats,
   type PlanetStats,
+  type PlotActivityItem,
+  type PlotSearchResult,
   type PlotTransaction,
   type PlotTransactionType,
   type UpdatePlotCustomizationInput,
@@ -22,9 +29,13 @@ import {
 import { env } from '../config/env.js';
 import { pool } from '../db/postgres.js';
 import {
+  getCachedActivity,
+  getCachedEconomy,
   getCachedPlanetStats,
   getCachedPlots,
-  invalidatePlotsCache,
+  invalidatePlanetCaches,
+  setCachedActivity,
+  setCachedEconomy,
   setCachedPlanetStats,
   setCachedPlots,
 } from '../db/redis.js';
@@ -198,6 +209,233 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(200).send(stats);
   });
 
+  app.get('/api/planet/economy', async (_request, reply) => {
+    const cached = await getCachedEconomy();
+    if (cached) {
+      reply.header('X-Cache', 'HIT');
+      return reply.status(200).send(JSON.parse(cached) as PlanetEconomyStats);
+    }
+
+    const counts = getStaticPlanetCounts(env.activeReleasePhase);
+
+    const [
+      usersCountRes,
+      txAggRes,
+      listingsAggRes,
+      soldPlotsRes,
+      activeListingsRes,
+    ] = await Promise.all([
+      pool.query<{ total_users: string }>(
+        `SELECT COUNT(*)::text AS total_users FROM beta_users`,
+      ),
+      pool.query<{
+        primary_count: string;
+        secondary_count: string;
+        primary_volume: string;
+        secondary_volume: string;
+        total_volume: string;
+        simulated_treasury: string;
+        avg_secondary: string | null;
+      }>(`
+        SELECT
+          COUNT(*) FILTER (WHERE type = 'PRIMARY_CLAIM')::text AS primary_count,
+          COUNT(*) FILTER (WHERE type = 'SECONDARY_SALE')::text AS secondary_count,
+          COALESCE(SUM(gross_price) FILTER (WHERE type = 'PRIMARY_CLAIM'), 0)::NUMERIC(18, 6)::text AS primary_volume,
+          COALESCE(SUM(gross_price) FILTER (WHERE type = 'SECONDARY_SALE'), 0)::NUMERIC(18, 6)::text AS secondary_volume,
+          COALESCE(SUM(gross_price), 0)::NUMERIC(18, 6)::text AS total_volume,
+          COALESCE(SUM(platform_fee), 0)::NUMERIC(18, 6)::text AS simulated_treasury,
+          AVG(gross_price) FILTER (WHERE type = 'SECONDARY_SALE')::NUMERIC(18, 6)::text AS avg_secondary
+        FROM plot_transactions
+      `),
+      pool.query<{
+        active_count: string;
+        floor_price: string | null;
+      }>(`
+        SELECT
+          COUNT(*)::text AS active_count,
+          MIN(price)::NUMERIC(18, 6)::text AS floor_price
+        FROM plot_listings
+        WHERE status = 'ACTIVE'
+      `),
+      pool.query<{ h3_index: string }>(
+        `SELECT h3_index FROM land_plots WHERE status = 'SOLD'`,
+      ),
+      pool.query<{ h3_index: string; price: string }>(
+        `
+        SELECT h3_index, price::NUMERIC(18, 6)::text AS price
+        FROM plot_listings
+        WHERE status = 'ACTIVE'
+        `,
+      ),
+    ]);
+
+    let soldPhase1Count = 0;
+    const soldByRarity: Record<LandRarity, number> = {
+      COMMON: 0,
+      RARE: 0,
+      EPIC: 0,
+    };
+    const soldByBiome: Record<Exclude<LandBiome, 'OCEAN'>, number> = {
+      PLAINS: 0,
+      FOREST: 0,
+      DESERT: 0,
+      MOUNTAIN: 0,
+    };
+
+    for (const row of soldPlotsRes.rows) {
+      const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
+      if (meta.biome !== 'OCEAN' && meta.releasePhase === 1) {
+        soldPhase1Count++;
+        soldByRarity[meta.rarity]++;
+        soldByBiome[meta.biome]++;
+      }
+    }
+
+    const listingsByRarityCount: Record<LandRarity, number> = {
+      COMMON: 0,
+      RARE: 0,
+      EPIC: 0,
+    };
+    const floorByRarityMicro: Record<LandRarity, bigint | null> = {
+      COMMON: null,
+      RARE: null,
+      EPIC: null,
+    };
+
+    for (const row of activeListingsRes.rows) {
+      const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
+      listingsByRarityCount[meta.rarity]++;
+      const priceMicro = parseMicroUnits(row.price);
+      if (priceMicro !== null) {
+        const currentFloor = floorByRarityMicro[meta.rarity];
+        if (currentFloor === null || priceMicro < currentFloor) {
+          floorByRarityMicro[meta.rarity] = priceMicro;
+        }
+      }
+    }
+
+    const rarities: LandRarity[] = ['COMMON', 'RARE', 'EPIC'];
+    const byRarity: EconomyRarityBreakdown[] = rarities.map((rarity) => ({
+      rarity,
+      totalPhase1: counts.phase1ByRarity[rarity],
+      soldCount: soldByRarity[rarity],
+      activeListings: listingsByRarityCount[rarity],
+      floorPrice:
+        floorByRarityMicro[rarity] !== null
+          ? formatMicroUnits(floorByRarityMicro[rarity]!)
+          : null,
+    }));
+
+    const biomes: Array<Exclude<LandBiome, 'OCEAN'>> = [
+      'PLAINS',
+      'FOREST',
+      'DESERT',
+      'MOUNTAIN',
+    ];
+    const byBiome: EconomyBiomeBreakdown[] = biomes.map((biome) => ({
+      biome,
+      totalPhase1: counts.phase1ByBiome[biome],
+      soldCount: soldByBiome[biome],
+    }));
+
+    const txAgg = txAggRes.rows[0];
+    const listingsAgg = listingsAggRes.rows[0];
+    const scarcityPercent =
+      counts.phase1Total > 0
+        ? Number(((soldPhase1Count / counts.phase1Total) * 100).toFixed(2))
+        : 0;
+
+    const economy: PlanetEconomyStats = {
+      activePhase: env.activeReleasePhase,
+      totalPhase1LandPlots: counts.phase1Total,
+      soldPhase1Count,
+      scarcityPercent,
+      totalUsers: Number(usersCountRes.rows[0]?.total_users ?? 0),
+      activeListingsCount: Number(listingsAgg?.active_count ?? 0),
+      floorPrice: listingsAgg?.floor_price ?? null,
+      averageSecondaryPrice: txAgg?.avg_secondary ?? null,
+      primarySalesCount: Number(txAgg?.primary_count ?? 0),
+      secondarySalesCount: Number(txAgg?.secondary_count ?? 0),
+      primaryVolume: txAgg?.primary_volume ?? '0.000000',
+      secondaryVolume: txAgg?.secondary_volume ?? '0.000000',
+      totalVolume: txAgg?.total_volume ?? '0.000000',
+      simulatedTreasury: txAgg?.simulated_treasury ?? '0.000000',
+      byRarity,
+      byBiome,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await setCachedEconomy(JSON.stringify(economy));
+    reply.header('X-Cache', 'MISS');
+    return reply.status(200).send(economy);
+  });
+
+  app.get<{ Querystring: { limit?: string } }>(
+    '/api/planet/activity',
+    async (request, reply) => {
+      const parsedLimit = Number(request.query?.limit) || 20;
+      const limit = Math.max(1, Math.min(50, Math.floor(parsedLimit)));
+
+      const cached = await getCachedActivity(limit);
+      if (cached) {
+        reply.header('X-Cache', 'HIT');
+        return reply.status(200).send(JSON.parse(cached) as PlotActivityItem[]);
+      }
+
+      const result = await pool.query<
+        PlotTransactionRow & { label: string | null }
+      >(
+        `
+        SELECT
+          t.id,
+          t.h3_index,
+          t.type,
+          t.seller_address,
+          su.display_name AS seller_name,
+          t.buyer_address,
+          bu.display_name AS buyer_name,
+          t.gross_price::text AS gross_price,
+          t.platform_fee::text AS platform_fee,
+          t.net_to_seller::text AS net_to_seller,
+          t.created_at,
+          lp.label
+        FROM plot_transactions t
+        LEFT JOIN beta_users su ON LOWER(t.seller_address) = LOWER(su.wallet_address)
+        LEFT JOIN beta_users bu ON LOWER(t.buyer_address) = LOWER(bu.wallet_address)
+        LEFT JOIN land_plots lp ON lp.h3_index = t.h3_index
+        ORDER BY t.created_at DESC
+        LIMIT $1
+        `,
+        [limit],
+      );
+
+      const items: PlotActivityItem[] = result.rows.map((row) => {
+        const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
+        return {
+          id: row.id,
+          h3Index: row.h3_index,
+          type: row.type,
+          ...(row.seller_address ? { sellerAddress: row.seller_address } : {}),
+          ...(row.seller_name ? { sellerName: row.seller_name } : {}),
+          buyerAddress: row.buyer_address,
+          ...(row.buyer_name ? { buyerName: row.buyer_name } : {}),
+          grossPrice: row.gross_price,
+          platformFee: row.platform_fee,
+          netToSeller: row.net_to_seller,
+          createdAt: row.created_at.toISOString(),
+          ...(row.label ? { label: row.label } : {}),
+          biome: meta.biome,
+          rarity: meta.rarity,
+          releasePhase: meta.releasePhase,
+        };
+      });
+
+      await setCachedActivity(limit, JSON.stringify(items));
+      reply.header('X-Cache', 'MISS');
+      return reply.status(200).send(items);
+    },
+  );
+
   app.get('/api/plots', async (_request, reply) => {
     const cached = await getCachedPlots();
     if (cached) {
@@ -240,6 +478,108 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
     return reply.status(200).send(result.rows.map(mapRowToLandPlot));
   });
+
+  app.get<{ Querystring: { q?: string } }>(
+    '/api/plots/search',
+    async (request, reply) => {
+      const rawQuery = request.query?.q?.trim() ?? '';
+      if (rawQuery.length < 2) {
+        return reply.status(200).send([]);
+      }
+
+      const normalizedH3 = rawQuery.toLowerCase();
+      const results: PlotSearchResult[] = [];
+      let exactH3Included: string | null = null;
+
+      if (isValidCell(normalizedH3)) {
+        exactH3Included = normalizedH3;
+        const exactRes = await pool.query<LandPlotRow>(
+          `
+          SELECT ${PLOT_SELECT_FIELDS}
+          ${PLOT_FROM_JOINS}
+          WHERE lp.h3_index = $1
+          LIMIT 1
+          `,
+          [normalizedH3],
+        );
+
+        const meta = getPlotMetadata(normalizedH3, env.activeReleasePhase);
+        if (exactRes.rows.length > 0) {
+          const row = exactRes.rows[0];
+          results.push({
+            h3Index: row.h3_index,
+            status: row.status,
+            ...(row.label ? { label: row.label } : {}),
+            ...(row.owner_name ? { ownerName: row.owner_name } : {}),
+            ownerAddress: row.owner_address,
+            ...(row.custom_color ? { customColor: row.custom_color } : {}),
+            biome: meta.biome,
+            rarity: meta.rarity,
+            releasePhase: meta.releasePhase,
+            locked: meta.locked,
+            price: row.listing_price ?? row.price,
+            hasActiveListing: Boolean(row.listing_id),
+            ...(row.listing_price ? { listingPrice: row.listing_price } : {}),
+          });
+        } else {
+          results.push({
+            h3Index: normalizedH3,
+            status: 'AVAILABLE',
+            ownerAddress: null,
+            biome: meta.biome,
+            rarity: meta.rarity,
+            releasePhase: meta.releasePhase,
+            locked: meta.locked,
+            price: meta.basePrice,
+            hasActiveListing: false,
+          });
+        }
+      }
+
+      const remaining = 20 - results.length;
+      if (remaining > 0) {
+        const pattern = `%${rawQuery}%`;
+        const textRes = await pool.query<LandPlotRow>(
+          `
+          SELECT ${PLOT_SELECT_FIELDS}
+          ${PLOT_FROM_JOINS}
+          WHERE (
+            lp.h3_index ILIKE $1
+            OR lp.label ILIKE $1
+            OR lp.owner_address ILIKE $1
+            OR u.display_name ILIKE $1
+            OR u.handle ILIKE $1
+          )
+          AND ($2::text IS NULL OR lp.h3_index <> $2)
+          ORDER BY (pl.id IS NOT NULL) DESC, lp.updated_at DESC
+          LIMIT $3
+          `,
+          [pattern, exactH3Included, remaining],
+        );
+
+        for (const row of textRes.rows) {
+          const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
+          results.push({
+            h3Index: row.h3_index,
+            status: row.status,
+            ...(row.label ? { label: row.label } : {}),
+            ...(row.owner_name ? { ownerName: row.owner_name } : {}),
+            ownerAddress: row.owner_address,
+            ...(row.custom_color ? { customColor: row.custom_color } : {}),
+            biome: meta.biome,
+            rarity: meta.rarity,
+            releasePhase: meta.releasePhase,
+            locked: meta.locked,
+            price: row.listing_price ?? row.price,
+            hasActiveListing: Boolean(row.listing_id),
+            ...(row.listing_price ? { listingPrice: row.listing_price } : {}),
+          });
+        }
+      }
+
+      return reply.status(200).send(results);
+    },
+  );
 
   app.get<{ Params: { h3Index: string } }>(
     '/api/plots/:h3Index',
@@ -510,7 +850,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
-    await invalidatePlotsCache();
+    await invalidatePlanetCaches();
     return reply.status(201).send(mapRowToLandPlot(insertResult.rows[0]));
   });
 
@@ -639,7 +979,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       );
 
       await client.query('COMMIT');
-      await invalidatePlotsCache();
+      await invalidatePlanetCaches();
 
       return reply.status(201).send({
         ...mapRowToLandPlot(insertResult.rows[0]),
@@ -767,7 +1107,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       [h3Index],
     );
 
-    await invalidatePlotsCache();
+    await invalidatePlanetCaches();
     return reply.status(200).send(mapRowToLandPlot(updatedResult.rows[0]));
   });
 }
