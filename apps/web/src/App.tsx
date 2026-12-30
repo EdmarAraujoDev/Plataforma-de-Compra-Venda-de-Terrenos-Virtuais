@@ -2,21 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { LandPlot } from '@virtual-planet/shared';
 import { PlanetCanvas } from './components/PlanetCanvas';
 import { PlotInspector } from './components/PlotInspector';
-import {
-  ApiError,
-  claimBetaPlot,
-  fetchPlotDetails,
-  fetchPlots,
-} from './services/plotsApi';
-
-const BETA_TEST_OWNER_ADDRESS = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
+import { WalletButton } from './components/WalletButton';
+import { fetchPlotDetails, fetchPlots } from './services/plotsApi';
 
 function buildDefaultPlot(h3Index: string): LandPlot {
   return {
     h3Index,
     ownerAddress: null,
     status: 'AVAILABLE',
-    price: '0.05',
+    price: '0.001',
   };
 }
 
@@ -29,7 +23,6 @@ export default function App() {
   const [selectedH3, setSelectedH3] = useState<string | null>(null);
   const [selectedPlot, setSelectedPlot] = useState<LandPlot | null>(null);
   const [isLoadingPlot, setIsLoadingPlot] = useState<boolean>(false);
-  const [isClaimingPlot, setIsClaimingPlot] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -92,38 +85,21 @@ export default function App() {
     [occupiedPlots],
   );
 
-  const handleBuyAttempt = useCallback(async (plot: LandPlot) => {
-    setIsClaimingPlot(true);
-
-    try {
-      const claimedPlot = await claimBetaPlot(
-        plot.h3Index,
-        BETA_TEST_OWNER_ADDRESS,
-      );
-
-      setOccupiedPlots((prev) => {
-        const next = new Map(prev);
-        next.set(claimedPlot.h3Index, claimedPlot);
-        return next;
-      });
-      setSelectedPlot(claimedPlot);
-      setToastMessage(
-        `Lote ${claimedPlot.h3Index} adquirido com sucesso (modo Beta)!`,
-      );
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        setToastMessage('Este lote já foi adquirido por outro explorador.');
-      } else {
-        setToastMessage('Falha ao registrar a compra do lote na API.');
-      }
-    } finally {
-      setIsClaimingPlot(false);
-    }
+  const handlePlotMinted = useCallback((updatedPlot: LandPlot) => {
+    setOccupiedPlots((prev) => {
+      const next = new Map(prev);
+      next.set(updatedPlot.h3Index, updatedPlot);
+      return next;
+    });
+    setSelectedPlot(updatedPlot);
+    setToastMessage(
+      `Terreno ${updatedPlot.h3Index} registrado on-chain com sucesso!`,
+    );
   }, []);
 
   useEffect(() => {
     if (!toastMessage) return;
-    const timer = setTimeout(() => setToastMessage(null), 3500);
+    const timer = setTimeout(() => setToastMessage(null), 4000);
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
@@ -162,6 +138,9 @@ export default function App() {
         </p>
       </header>
 
+      {/* HUD Superior Direito (Carteira Web3) */}
+      <WalletButton />
+
       {/* HUD Inferior Esquerdo (Feedback de Hover em tempo real) */}
       {hoveredPlot && (
         <div className="pointer-events-none fixed bottom-5 left-5 z-10 hidden items-center gap-3 rounded-xl border border-slate-800/90 bg-slate-950/80 px-3.5 py-2 text-xs shadow-lg backdrop-blur-md sm:flex">
@@ -188,12 +167,11 @@ export default function App() {
       <PlotInspector
         plot={selectedPlot}
         isLoading={isLoadingPlot}
-        isClaiming={isClaimingPlot}
         onClose={() => {
           setSelectedH3(null);
           setSelectedPlot(null);
         }}
-        onBuyAttempt={handleBuyAttempt}
+        onPlotMinted={handlePlotMinted}
       />
 
       {/* Toast / Aviso */}

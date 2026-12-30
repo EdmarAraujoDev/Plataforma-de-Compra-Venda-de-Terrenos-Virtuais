@@ -12,6 +12,9 @@ export interface LandPlot {
   ownerAddress: string | null;
   status: LandPlotStatus;
   price: string;
+  tokenId?: string;
+  txHash?: string;
+  chainId?: number;
   center?: {
     lat: number;
     lng: number;

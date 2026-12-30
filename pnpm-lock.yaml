@@ -35,6 +35,9 @@ importers:
       pg:
         specifier: ^8.13.3
         version: 8.23.1
+      viem:
+        specifier: ^2.21.54
+        version: 2.58.16(bufferutil@4.3.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.7)
     devDependencies:
       '@types/node':
         specifier: ^22.10.5

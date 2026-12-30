@@ -16,8 +16,19 @@ export async function initDatabase(): Promise<void> {
         CHECK (status IN ('AVAILABLE', 'RESERVED', 'SOLD')),
       price VARCHAR(32) NOT NULL DEFAULT '0.05',
       geom GEOMETRY(Polygon, 4326) NOT NULL,
+      tx_hash VARCHAR(66),
+      token_id VARCHAR(32),
+      chain_id INTEGER,
       updated_at TIMESTAMP DEFAULT NOW()
     );
+  `);
+
+  // Migração não destrutiva para bancos já inicializados
+  await pool.query(`
+    ALTER TABLE land_plots
+      ADD COLUMN IF NOT EXISTS tx_hash VARCHAR(66),
+      ADD COLUMN IF NOT EXISTS token_id VARCHAR(32),
+      ADD COLUMN IF NOT EXISTS chain_id INTEGER;
   `);
 
   await pool.query(`

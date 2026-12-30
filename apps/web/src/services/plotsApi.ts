@@ -34,6 +34,34 @@ export async function fetchPlotDetails(h3Index: string): Promise<LandPlot> {
   return (await response.json()) as LandPlot;
 }
 
+export async function syncMintPlot(
+  h3Index: string,
+  txHash: string,
+): Promise<LandPlot> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/plots/${encodeURIComponent(h3Index)}/sync-mint`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ txHash }),
+    },
+  );
+
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as {
+      error?: string;
+    } | null;
+    throw new ApiError(
+      body?.error || 'Falha ao sincronizar mint com o servidor',
+      response.status,
+    );
+  }
+
+  return (await response.json()) as LandPlot;
+}
+
 export async function claimBetaPlot(
   h3Index: string,
   ownerAddress: string,
