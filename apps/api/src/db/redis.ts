@@ -10,6 +10,7 @@ export const PLANET_STATS_CACHE_TTL_SECONDS = 15;
 export const ECONOMY_CACHE_KEY = 'planet:economy';
 export const ECONOMY_CACHE_TTL_SECONDS = 15;
 
+export const OVERVIEW_CACHE_TTL_SECONDS = 15;
 export const ACTIVITY_CACHE_TTL_SECONDS = 10;
 
 export const LISTINGS_CACHE_TTL_SECONDS = 15;
@@ -22,6 +23,10 @@ export function getListingsCacheKey(sort: ListingsSort): string {
 
 export function getActivityCacheKey(limit: number): string {
   return `planet:activity:${limit}`;
+}
+
+export function getOverviewCacheKey(macroRes: 2 | 3): string {
+  return `plots:overview:${macroRes}`;
 }
 
 export const redis = new Redis(env.redisUrl, {
@@ -69,6 +74,11 @@ export const getCachedEconomy = () => safeGet(ECONOMY_CACHE_KEY);
 export const setCachedEconomy = (payload: string) =>
   safeSet(ECONOMY_CACHE_KEY, payload, ECONOMY_CACHE_TTL_SECONDS);
 
+export const getCachedOverview = (macroRes: 2 | 3) =>
+  safeGet(getOverviewCacheKey(macroRes));
+export const setCachedOverview = (macroRes: 2 | 3, payload: string) =>
+  safeSet(getOverviewCacheKey(macroRes), payload, OVERVIEW_CACHE_TTL_SECONDS);
+
 export const getCachedActivity = (limit: number) =>
   safeGet(getActivityCacheKey(limit));
 export const setCachedActivity = (limit: number, payload: string) =>
@@ -86,6 +96,8 @@ export async function invalidatePlanetCaches(): Promise<void> {
       PLOTS_CACHE_KEY,
       PLANET_STATS_CACHE_KEY,
       ECONOMY_CACHE_KEY,
+      getOverviewCacheKey(2),
+      getOverviewCacheKey(3),
       ...LISTINGS_SORTS.map(getListingsCacheKey),
       ...activityKeys,
     ];

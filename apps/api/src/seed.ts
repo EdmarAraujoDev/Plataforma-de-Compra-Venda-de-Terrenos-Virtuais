@@ -1,7 +1,12 @@
-import { cellToChildren, getRes0Cells } from 'h3-js';
+import crypto from 'node:crypto';
+import { cellToChildren } from 'h3-js';
+import {
+  getPhase1MacroCells,
+  PLOT_RESOLUTION,
+} from '@virtual-planet/shared';
 import { env } from './config/env.js';
 import { initDatabase, pool } from './db/postgres.js';
-import { invalidatePlotsCache, redis } from './db/redis.js';
+import { invalidatePlanetCaches, redis } from './db/redis.js';
 import { getPlotMetadata, h3ToGeoJsonPolygon } from './utils/h3.js';
 
 const MOCK_OWNERS = [
@@ -13,25 +18,30 @@ const MOCK_OWNERS = [
 ];
 
 async function runSeed() {
-  console.log('Inicializando banco PostGIS e executando seed da Fase 1...');
+  console.log(
+    `Inicializando banco PostGIS e executando seed da Fase 1 (Resolução ${PLOT_RESOLUTION})...`,
+  );
   await initDatabase();
 
-  const phase1Candidates: string[] = [];
-  for (const rootCell of getRes0Cells()) {
-    for (const h3Index of cellToChildren(rootCell, 2)) {
-      const meta = getPlotMetadata(h3Index, env.activeReleasePhase);
+  const macroCells = getPhase1MacroCells();
+  const candidates: string[] = [];
+
+  for (const macroCell of macroCells) {
+    const children = cellToChildren(macroCell, PLOT_RESOLUTION);
+    for (const plotCell of children) {
+      const meta = getPlotMetadata(plotCell, env.activeReleasePhase);
       if (meta.biome !== 'OCEAN' && meta.releasePhase === 1) {
-        phase1Candidates.push(h3Index);
+        candidates.push(plotCell);
       }
     }
   }
 
   let inserted = 0;
-  const targetCount = 10;
-  const step = Math.max(1, Math.floor(phase1Candidates.length / targetCount));
+  const targetCount = 15;
+  const step = Math.max(1, Math.floor(candidates.length / targetCount));
 
-  for (let i = 0; i < targetCount; i++) {
-    const h3Index = phase1Candidates[(i * step + 7) % phase1Candidates.length];
+  for (let i = 0; i < targetCount && i < candidates.length; i++) {
+    const h3Index = candidates[(i * step + 11) % candidates.length];
     const meta = getPlotMetadata(h3Index, env.activeReleasePhase);
     const geoJson = h3ToGeoJsonPolygon(h3Index);
     const ownerAddress = MOCK_OWNERS[i % MOCK_OWNERS.length];
@@ -46,12 +56,23 @@ async function runSeed() {
     );
 
     if (result.rowCount && result.rowCount > 0) {
+      await pool.query(
+        `
+        INSERT INTO plot_transactions (
+          id, h3_index, type, seller_address, buyer_address, gross_price, platform_fee, net_to_seller
+        )
+        VALUES ($1, $2, 'PRIMARY_CLAIM', NULL, $3, $4, 0, 0)
+        `,
+        [crypto.randomUUID(), h3Index, ownerAddress, meta.basePrice],
+      );
       inserted++;
     }
   }
 
-  await invalidatePlotsCache();
-  console.log(`Seed concluído: ${inserted} novos lotes da Fase 1 inseridos.`);
+  await invalidatePlanetCaches();
+  console.log(
+    `Seed concluído: ${inserted} novos lotes Res ${PLOT_RESOLUTION} da Fase 1 inseridos (beta_users preservado).`,
+  );
 }
 
 runSeed()

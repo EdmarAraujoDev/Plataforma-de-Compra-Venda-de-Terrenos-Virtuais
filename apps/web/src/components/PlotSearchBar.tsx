@@ -36,7 +36,7 @@ function getStatusBadge(item: PlotSearchResult): {
   if (item.status === 'SOLD') {
     return {
       label: 'Ocupado',
-      className: 'bg-purple-500/20 text-purple-300',
+      className: 'bg-amber-500/20 text-amber-300',
     };
   }
   if (item.locked && item.releasePhase) {
@@ -57,6 +57,19 @@ export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const handleGlobalShortcut = (event: globalThis.KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', handleGlobalShortcut);
+    return () => window.removeEventListener('keydown', handleGlobalShortcut);
+  }, []);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -112,6 +125,7 @@ export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       setIsOpen(false);
+      inputRef.current?.blur();
     } else if (event.key === 'Enter' && results.length > 0) {
       event.preventDefault();
       handlePick(results[0].h3Index);
@@ -119,8 +133,8 @@ export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
   };
 
   return (
-    <div ref={containerRef} className="relative w-full max-w-xs sm:w-72">
-      <div className="flex items-center gap-2 rounded-xl border border-slate-800/90 bg-slate-950/85 px-3 py-2 text-xs shadow-lg backdrop-blur-md focus-within:border-sky-500/50">
+    <div ref={containerRef} className="relative w-full max-w-md md:w-80 lg:w-96">
+      <div className="flex items-center gap-2 rounded-xl border border-slate-400/20 bg-[#0b1120]/[0.88] px-3 py-2 text-xs shadow-sm focus-within:border-[#22D3EE]/50">
         <svg
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 20 20"
@@ -134,21 +148,26 @@ export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
           />
         </svg>
         <input
+          ref={inputRef}
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onFocus={() => results.length > 0 && setIsOpen(true)}
           onKeyDown={handleKeyDown}
           placeholder="Buscar h3Index, nome ou dono..."
-          className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none"
+          className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-400 outline-none"
         />
-        {isSearching && (
-          <span className="text-[10px] text-sky-400">...</span>
+        {isSearching ? (
+          <span className="text-[10px] text-[#22D3EE]">...</span>
+        ) : (
+          <kbd className="hidden shrink-0 rounded border border-slate-400/20 bg-slate-900/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 sm:inline-block">
+            Ctrl+K
+          </kbd>
         )}
       </div>
 
       {isOpen && (
-        <div className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-72 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/95 p-1.5 shadow-2xl">
+        <div className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-72 overflow-y-auto rounded-xl border border-slate-400/20 bg-[#0b1120]/[0.96] p-1.5 shadow-xl">
           {results.length === 0 ? (
             <p className="px-3 py-2.5 text-center text-xs text-slate-400">
               Nenhum lote encontrado.
@@ -165,7 +184,7 @@ export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
                   key={item.h3Index}
                   type="button"
                   onClick={() => handlePick(item.h3Index)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition hover:bg-slate-900"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition hover:bg-slate-800/60"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <span
@@ -173,7 +192,7 @@ export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
                       style={{ backgroundColor: dotColor }}
                     />
                     <div className="min-w-0">
-                      <p className="truncate font-medium text-white">
+                      <p className="truncate font-mono text-xs font-medium tabular-nums text-white">
                         {item.label || shortenH3(item.h3Index)}
                       </p>
                       {item.ownerName && (
@@ -190,10 +209,10 @@ export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
                     >
                       {badge.label}
                     </span>
-                    <span className="font-mono text-[10px] text-slate-300">
+                    <span className="font-mono text-[10px] tabular-nums text-slate-300">
                       {item.biome === 'OCEAN'
                         ? '—'
-                        : `${Number(item.listingPrice ?? item.price).toFixed(2)} ETH`}
+                        : `${Number(item.listingPrice ?? item.price).toFixed(3)} ETH`}
                     </span>
                   </div>
                 </button>

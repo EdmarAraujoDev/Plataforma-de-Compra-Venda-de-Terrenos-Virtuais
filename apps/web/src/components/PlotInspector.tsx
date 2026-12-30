@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { cellToLatLng, isPentagon } from 'h3-js';
+import { cellToLatLng } from 'h3-js';
 import {
   PLATFORM_FEE_BPS,
   type LandBiome,
@@ -23,6 +23,7 @@ export interface PlotInspectorProps {
   plot: LandPlot | null;
   isLoading?: boolean;
   onClose: () => void;
+  onGlobalView?: () => void;
   onPlotClaimed: (updatedPlot: LandPlot) => void;
   onPlotUpdated: (updatedPlot: LandPlot) => void;
   onMarketplaceChanged: () => void;
@@ -44,21 +45,21 @@ const RARITY_STYLES: Record<LandRarity, { label: string; className: string }> = 
   },
   RARE: {
     label: 'Raro',
-    className: 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200',
+    className: 'border-amber-400/40 bg-amber-500/15 text-amber-300',
   },
   EPIC: {
     label: 'Épico',
-    className: 'border-amber-400/40 bg-amber-500/15 text-amber-300',
+    className: 'border-fuchsia-400/40 bg-fuchsia-500/15 text-fuchsia-300',
   },
 };
 
 const COLOR_PALETTE = [
-  '#c084fc',
-  '#38bdf8',
-  '#10b981',
   '#f59e0b',
-  '#f43f5e',
   '#22d3ee',
+  '#10b981',
+  '#c084fc',
+  '#f43f5e',
+  '#38bdf8',
   '#a3e635',
   '#fb7185',
 ];
@@ -72,6 +73,7 @@ export function PlotInspector({
   plot,
   isLoading = false,
   onClose,
+  onGlobalView,
   onPlotClaimed,
   onPlotUpdated,
   onMarketplaceChanged,
@@ -83,13 +85,16 @@ export function PlotInspector({
   const [isClaiming, setIsClaiming] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [openAccordion, setOpenAccordion] = useState<
+    'custom' | 'market' | 'history' | null
+  >(null);
+
   const [labelInput, setLabelInput] = useState('');
   const [descriptionInput, setDescriptionInput] = useState('');
   const [colorInput, setColorInput] = useState<string | null>(null);
   const [isSavingCustomization, setIsSavingCustomization] = useState(false);
 
-  const [listPriceInput, setListPriceInput] = useState('0.10');
+  const [listPriceInput, setListPriceInput] = useState('0.05');
   const [isListingBusy, setIsListingBusy] = useState(false);
   const [isConfirmingBuy, setIsConfirmingBuy] = useState(false);
   const [isBuyingListing, setIsBuyingListing] = useState(false);
@@ -101,7 +106,7 @@ export function PlotInspector({
     setCopied(false);
     setIsClaiming(false);
     setErrorMessage(null);
-    setIsEditing(false);
+    setOpenAccordion(null);
     setIsListingBusy(false);
     setIsConfirmingBuy(false);
     setIsBuyingListing(false);
@@ -163,8 +168,8 @@ export function PlotInspector({
   );
   const activeListing = plot.listing ?? null;
   const [lat, lng] = cellToLatLng(plot.h3Index);
-  const pentagon = isPentagon(plot.h3Index);
 
+  const feePercent = PLATFORM_FEE_BPS / 100;
   const feeRatio = PLATFORM_FEE_BPS / 10_000;
   const parsedListPrice = Number(listPriceInput);
   const isValidListPrice =
@@ -236,7 +241,7 @@ export function PlotInspector({
         token,
       );
       onPlotUpdated(updated);
-      setIsEditing(false);
+      setOpenAccordion(null);
     } catch (error) {
       if (error instanceof ApiError) {
         setErrorMessage(error.message);
@@ -272,6 +277,7 @@ export function PlotInspector({
         },
       });
       onMarketplaceChanged();
+      setOpenAccordion(null);
     } catch (error) {
       if (error instanceof ApiError) {
         setErrorMessage(error.message);
@@ -347,305 +353,198 @@ export function PlotInspector({
   };
 
   const getPrimaryButtonLabel = () => {
-    if (isLoading) return 'Sincronizando lote...';
+    if (isLoading) return 'Sincronizando...';
     if (!isAvailable) return 'Terreno Ocupado';
     if (isOcean) return 'Área Oceânica';
     if (releasePhase > 1) return `Liberação na Fase ${releasePhase}`;
-    if (isClaiming) return 'Registrando no PostGIS...';
-    return `Comprar Terreno (${plot.price} ETH Beta)`;
+    if (isClaiming) return 'Registrando...';
+    return 'Comprar Terreno';
   };
 
   const canBuyPrimary = isAvailable && !isLocked && !isLoading && !isClaiming;
   const rarityMeta = RARITY_STYLES[rarity];
+  const displayPrice = Number(
+    activeListing ? activeListing.price : plot.price,
+  );
 
   return (
     <aside
-      aria-label="Inspetor de Lote"
-      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[84vh] flex-col rounded-t-2xl border border-sky-500/25 bg-slate-950/90 p-5 shadow-2xl backdrop-blur-xl transition-all duration-200 md:bottom-auto md:left-auto md:right-5 md:top-16 md:max-h-[calc(100vh-5rem)] md:w-96 md:rounded-2xl"
+      aria-label="Inspeção de Lote"
+      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[82vh] flex-col rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.92] p-4 shadow-sm md:bottom-auto md:left-auto md:right-4 md:top-1/2 md:w-[310px] md:-translate-y-1/2 md:rounded-xl"
     >
-      <div className="flex items-start justify-between gap-3 border-b border-slate-800/80 pb-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-sky-400">
-              {pentagon
-                ? 'Setor Geodésico • Pentágono'
-                : 'Setor Geodésico • Hexágono'}
-            </span>
-            {isOwner && (
-              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                Seu terreno
-              </span>
-            )}
-            {activeListing && (
-              <span className="rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
-                À Venda
-              </span>
-            )}
-          </div>
-          <h2 className="mt-1 truncate text-base font-semibold text-white">
-            {plot.label || 'Inspeção de Lote'}
-          </h2>
-        </div>
-
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fechar painel"
-          className="rounded-lg border border-slate-800 bg-slate-900/80 p-1.5 text-slate-400 transition hover:border-slate-700 hover:text-white"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            className="h-4 w-4"
+      {/* 1. Cabeçalho: "Inspeção de Lote" + X */}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-slate-300">
+          Inspeção de Lote
+        </span>
+        <div className="flex items-center gap-1.5">
+          {onGlobalView && (
+            <button
+              type="button"
+              onClick={onGlobalView}
+              className="rounded-md border border-slate-400/20 bg-slate-900/80 px-2 py-0.5 text-[10px] font-medium text-slate-300 transition hover:text-white"
+            >
+              Visão global
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar painel"
+            className="rounded-md p-1 text-slate-400 transition hover:bg-slate-800/60 hover:text-white"
           >
-            <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
-          </svg>
-        </button>
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className="h-4 w-4"
+            >
+              <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+            </svg>
+          </button>
+        </div>
       </div>
 
-      <div className="mt-4 space-y-3.5 overflow-y-auto pr-1 text-sm">
-        {/* Badges de Bioma, Raridade e Fase */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 text-xs font-medium text-slate-200">
-            Bioma: {BIOME_LABELS[biome]}
-          </span>
+      <div className="mt-2.5 flex-1 overflow-y-auto pr-0.5">
+        {/* 2. h3Index grande em font-mono com ícone de copiar */}
+        <div className="flex items-center gap-2">
+          <p className="truncate font-mono text-lg font-bold tracking-tight tabular-nums text-white">
+            {plot.h3Index}
+          </p>
+          <button
+            type="button"
+            onClick={handleCopy}
+            title="Copiar h3Index"
+            className="shrink-0 rounded p-1 text-slate-400 transition hover:bg-slate-800/60 hover:text-[#22D3EE]"
+          >
+            {copied ? (
+              <span className="text-[10px] font-semibold text-emerald-400">
+                ✓
+              </span>
+            ) : (
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                className="h-4 w-4"
+              >
+                <path d="M7 3.5A1.5 1.5 0 0 1 8.5 2h3.879a1.5 1.5 0 0 1 1.06.44l3.122 3.12A1.5 1.5 0 0 1 17 6.622V12.5a1.5 1.5 0 0 1-1.5 1.5h-1v-3.379a3 3 0 0 0-.879-2.121L10.5 5.379A3 3 0 0 0 8.379 4.5H7v-1Z" />
+                <path d="M4.5 6A1.5 1.5 0 0 0 3 7.5v9A1.5 1.5 0 0 0 4.5 18h7a1.5 1.5 0 0 0 1.5-1.5v-5.879a1.5 1.5 0 0 0-.44-1.06L9.44 6.439A1.5 1.5 0 0 0 8.378 6H4.5Z" />
+              </svg>
+            )}
+          </button>
+        </div>
 
+        {/* Nome personalizado (se houver) */}
+        {plot.label && (
+          <p className="mt-0.5 truncate text-xs font-semibold text-[#22D3EE]">
+            {plot.label}
+          </p>
+        )}
+
+        {/* 3. Lat / Lng */}
+        <p className="mt-1 font-mono text-xs tabular-nums text-slate-400">
+          Lat: {lat.toFixed(4)}, Lng: {lng.toFixed(4)}
+        </p>
+
+        {/* 4. Linha com 3 badges arredondados (Bioma verde, Raridade âmbar/magenta, Fase azul) */}
+        <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          <span className="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+            {BIOME_LABELS[biome]}
+          </span>
           {!isOcean && (
             <span
-              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${rarityMeta.className}`}
+              className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${rarityMeta.className}`}
             >
               {rarityMeta.label}
             </span>
           )}
-
-          <span
-            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-              releasePhase === 1
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-slate-700 bg-slate-800/80 text-slate-400'
-            }`}
-          >
-            {releasePhase === 1
-              ? 'Fase 1 • Gênesis'
-              : `Fase ${releasePhase} • Bloqueada`}
+          <span className="rounded-md border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+            Fase {releasePhase}
           </span>
         </div>
 
-        {/* Descrição personalizada */}
-        {plot.description && !isEditing && (
-          <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-            <span className="block text-xs text-slate-400">Descrição</span>
-            <p className="mt-1 text-xs leading-relaxed text-slate-200">
-              {plot.description}
-            </p>
-          </div>
-        )}
+        {/* 5. Divisor */}
+        <hr className="my-3.5 border-slate-400/15" />
 
-        {/* ID do Lote */}
-        <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-slate-400">ID do Lote (H3)</span>
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300 transition hover:bg-sky-500/20"
-            >
-              {copied ? 'Copiado!' : 'Copiar'}
-            </button>
-          </div>
-          <p className="mt-1 break-all font-mono text-xs text-slate-100">
-            {plot.h3Index}
+        {/* 6. Pílula de Status */}
+        <div>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+              isOcean
+                ? 'border-blue-500/30 bg-blue-500/15 text-blue-300'
+                : activeListing
+                  ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                  : !isAvailable
+                    ? 'border-amber-400/40 bg-amber-500/15 text-amber-300'
+                    : isLocked
+                      ? 'border-slate-500/30 bg-slate-700/30 text-slate-300'
+                      : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isOcean
+                  ? 'bg-blue-400'
+                  : activeListing || isAvailable
+                    ? isLocked
+                      ? 'bg-slate-400'
+                      : 'bg-emerald-400'
+                    : 'bg-amber-400'
+              }`}
+            />
+            {isOcean
+              ? 'Oceano'
+              : activeListing
+                ? 'À venda'
+                : !isAvailable
+                  ? isOwner
+                    ? 'Seu terreno'
+                    : 'Ocupado'
+                  : isLocked
+                    ? 'Bloqueado'
+                    : 'Disponível'}
+          </span>
+        </div>
+
+        {/* 7. Preço grande em destaque */}
+        <div className="mt-3">
+          <p className="font-mono text-2xl font-bold tabular-nums text-white">
+            {isOcean ? '—' : `${displayPrice.toFixed(3).replace(/0+$/, '').replace(/\.$/, '.00')} ETH`}
           </p>
         </div>
 
-        {/* Status e Preço */}
-        <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-            <span className="block text-xs text-slate-400">Status</span>
-            <span
-              className={`mt-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                isOcean
-                  ? 'border border-blue-500/30 bg-blue-500/15 text-blue-300'
-                  : activeListing
-                    ? 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
-                    : !isAvailable
-                      ? 'border border-purple-500/30 bg-purple-500/15 text-purple-300'
-                      : isLocked
-                        ? 'border border-slate-600/40 bg-slate-700/30 text-slate-300'
-                        : 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  isOcean
-                    ? 'bg-blue-400'
-                    : activeListing
-                      ? 'bg-emerald-400'
-                      : !isAvailable
-                        ? 'bg-purple-400'
-                        : isLocked
-                          ? 'bg-slate-400'
-                          : 'bg-emerald-400'
-                }`}
-              />
-              {isOcean
-                ? 'Oceano'
-                : activeListing
-                  ? 'À Venda'
-                  : !isAvailable
-                    ? 'Ocupado'
-                    : isLocked
-                      ? 'Bloqueado'
-                      : 'Disponível'}
-            </span>
-          </div>
-
-          <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-            <span className="block text-xs text-slate-400">
-              {activeListing ? 'Preço de Revenda' : 'Preço Base'}
-            </span>
-            <p className="mt-1.5 font-mono text-sm font-semibold text-white">
-              {isOcean
-                ? '—'
-                : `${Number(activeListing ? activeListing.price : plot.price).toFixed(2)} ETH`}
-            </p>
-          </div>
-        </div>
-
-        {/* Coordenadas Centrais */}
-        <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-          <span className="block text-xs text-slate-400">
-            Coordenadas Centrais
-          </span>
-          <div className="mt-1.5 flex items-center justify-between font-mono text-xs text-slate-200">
-            <span>Lat: {lat.toFixed(4)}°</span>
-            <span>Lng: {lng.toFixed(4)}°</span>
-          </div>
-        </div>
-
-        {/* Proprietário */}
-        <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-          <span className="block text-xs text-slate-400">Proprietário</span>
-          {isOcean ? (
-            <p className="mt-1 text-xs text-slate-300">
-              Área oceânica não negociável
-            </p>
-          ) : plot.ownerAddress ? (
-            <div className="mt-1 flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-white">
-                {plot.ownerName || 'Explorador Beta'}
-              </span>
-              <span className="font-mono text-[11px] text-slate-400">
-                {shortenAddress(plot.ownerAddress)}
-              </span>
-            </div>
-          ) : (
-            <p className="mt-1 text-xs text-slate-300">
-              {isLocked
-                ? `Aguardando Fase ${releasePhase}`
-                : 'Disponível para aquisição'}
-            </p>
-          )}
-        </div>
-
-        {/* Dono: Anunciar no Mercado / Gerenciar Anúncio */}
-        {isOwner && !activeListing && (
-          <form
-            onSubmit={handleCreateListing}
-            className="rounded-xl border border-emerald-500/25 bg-slate-900/75 p-3 space-y-2.5"
-          >
-            <span className="block text-xs font-semibold text-emerald-300">
-              Anunciar no Mercado
-            </span>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                step="0.01"
-                min="0.000001"
-                max="10000"
-                value={listPriceInput}
-                onChange={(e) => setListPriceInput(e.target.value)}
-                className="w-full rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-emerald-500/60"
-              />
-              <span className="shrink-0 text-xs text-slate-400">ETH Beta</span>
-            </div>
-            {isValidListPrice && (
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>Taxa (5%): {estimatedFee.toFixed(4)}</span>
-                <span className="text-emerald-300">
-                  Líquido: {estimatedNet.toFixed(4)} ETH
-                </span>
-              </div>
-            )}
-            <button
-              type="submit"
-              disabled={!isValidListPrice || isListingBusy}
-              className="w-full rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
-            >
-              {isListingBusy ? 'Publicando...' : 'Colocar à venda'}
-            </button>
-          </form>
-        )}
-
-        {isOwner && activeListing && (
-          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-emerald-200">
-                À venda por {Number(activeListing.price).toFixed(2)} ETH Beta
-              </span>
-            </div>
+        {/* 8. Botão CTA largo em ciano #22D3EE com texto #050816 bold */}
+        <div className="mt-3.5">
+          {isAvailable ? (
             <button
               type="button"
-              disabled={isListingBusy}
-              onClick={() => void handleCancelListing()}
-              className="w-full rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-60"
+              disabled={!canBuyPrimary}
+              onClick={handleBuyPrimaryClick}
+              className={`w-full rounded-xl px-4 py-2.5 text-sm font-bold transition ${
+                canBuyPrimary
+                  ? 'bg-[#22D3EE] text-[#050816] hover:bg-cyan-300'
+                  : 'cursor-not-allowed border border-slate-400/20 bg-slate-900 text-slate-400'
+              }`}
             >
-              {isListingBusy ? 'Cancelando...' : 'Cancelar anúncio'}
+              {getPrimaryButtonLabel()}
             </button>
-          </div>
-        )}
-
-        {/* Outro usuário: Comprar terreno à venda no mercado */}
-        {!isOwner && activeListing && (
-          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-emerald-200">
-                Oferta no Mercado
-              </span>
-              <span className="font-mono font-semibold text-white">
-                {Number(activeListing.price).toFixed(2)} ETH Beta
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-300">
-              Vendedor:{' '}
-              {activeListing.sellerName ||
-                shortenAddress(activeListing.sellerAddress)}
-            </p>
-            {user && (
-              <p className="text-[11px] text-slate-400">
-                Seu saldo:{' '}
-                <span className="font-mono text-emerald-300">
-                  {Number(user.balance).toFixed(2)} ETH Beta
-                </span>
-              </p>
-            )}
-
-            {isConfirmingBuy ? (
-              <div className="space-y-2 rounded-lg border border-emerald-400/30 bg-slate-950/80 p-2.5 text-[11px]">
+          ) : !isOwner && activeListing ? (
+            isConfirmingBuy ? (
+              <div className="space-y-2 rounded-xl border border-emerald-400/30 bg-slate-900/90 p-2.5 text-xs">
                 <p className="text-slate-200">
                   Confirmar compra por{' '}
-                  <strong className="text-white">
-                    {Number(activeListing.price).toFixed(2)} ETH Beta
+                  <strong className="font-mono tabular-nums text-white">
+                    {Number(activeListing.price).toFixed(3)} ETH
                   </strong>
-                  ? (Inclui taxa da plataforma de 5%).
+                  ?
                 </p>
                 <div className="flex gap-2">
                   <button
                     type="button"
                     disabled={isBuyingListing}
                     onClick={handleBuySecondaryClick}
-                    className="flex-1 rounded-lg bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                    className="flex-1 rounded-lg bg-[#22D3EE] px-3 py-1.5 font-bold text-[#050816] hover:bg-cyan-300 disabled:opacity-60"
                   >
                     {isBuyingListing ? 'Processando...' : 'Confirmar'}
                   </button>
@@ -653,7 +552,7 @@ export function PlotInspector({
                     type="button"
                     disabled={isBuyingListing}
                     onClick={() => setIsConfirmingBuy(false)}
-                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:text-white"
+                    className="rounded-lg border border-slate-400/20 px-3 py-1.5 text-slate-300 hover:text-white"
                   >
                     Cancelar
                   </button>
@@ -664,194 +563,224 @@ export function PlotInspector({
                 type="button"
                 disabled={isBuyingListing}
                 onClick={handleBuySecondaryClick}
-                className="w-full rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 shadow-[0_0_16px_rgba(34,197,94,0.3)] transition hover:bg-emerald-400 disabled:opacity-60"
+                className="w-full rounded-xl bg-[#22D3EE] px-4 py-2.5 text-sm font-bold text-[#050816] transition hover:bg-cyan-300 disabled:opacity-60"
               >
-                Comprar por {Number(activeListing.price).toFixed(2)} ETH Beta
+                Comprar por {Number(activeListing.price).toFixed(3)} ETH
               </button>
-            )}
+            )
+          ) : isOwner && activeListing ? (
+            <button
+              type="button"
+              disabled={isListingBusy}
+              onClick={() => void handleCancelListing()}
+              className="w-full rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-2.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-60"
+            >
+              {isListingBusy
+                ? 'Cancelando...'
+                : `Cancelar anúncio (${Number(activeListing.price).toFixed(3)} ETH)`}
+            </button>
+          ) : null}
+        </div>
+
+        {/* 9. Rodapé pequeno: Proprietário + Taxa de plataforma */}
+        <div className="mt-3 space-y-0.5 text-[11px] text-slate-400">
+          <p className="truncate">
+            Proprietário:{' '}
+            <span className="text-slate-200">
+              {isOcean
+                ? 'Área oceânica'
+                : plot.ownerAddress
+                  ? `${plot.ownerName || shortenAddress(plot.ownerAddress)}`
+                  : isLocked
+                    ? `Liberação na Fase ${releasePhase}`
+                    : 'Livre para aquisição'}
+            </span>
+          </p>
+          <p>Taxa de plataforma: {feePercent}%</p>
+        </div>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200"
+          >
+            {errorMessage}
           </div>
         )}
 
-        {/* Personalização (apenas para o dono) */}
-        {isOwner && (
-          <div className="rounded-xl border border-sky-500/25 bg-slate-900/75 p-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-sky-300">
-                Personalização do Terreno
-              </span>
+        {/* 10. Acordeões compactos recolhíveis */}
+        <div className="mt-3.5 space-y-1.5 border-t border-slate-400/15 pt-3">
+          {isOwner && !activeListing && (
+            <div className="rounded-lg border border-slate-400/15 bg-slate-900/50">
               <button
                 type="button"
-                onClick={() => setIsEditing((prev) => !prev)}
-                className="rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-sky-500/40"
+                onClick={() =>
+                  setOpenAccordion((prev) =>
+                    prev === 'market' ? null : 'market',
+                  )
+                }
+                className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-emerald-300"
               >
-                {isEditing ? 'Cancelar' : 'Personalizar'}
+                <span>Anunciar no Mercado</span>
+                <span>{openAccordion === 'market' ? '−' : '+'}</span>
               </button>
+              {openAccordion === 'market' && (
+                <form
+                  onSubmit={handleCreateListing}
+                  className="space-y-2 border-t border-slate-400/10 p-3 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      step="0.005"
+                      min="0.000001"
+                      max="10000"
+                      value={listPriceInput}
+                      onChange={(e) => setListPriceInput(e.target.value)}
+                      className="w-full rounded-lg border border-slate-400/20 bg-slate-950 px-2.5 py-1.5 font-mono tabular-nums text-white outline-none focus:border-[#22D3EE]"
+                    />
+                    <span className="shrink-0 text-slate-400">ETH</span>
+                  </div>
+                  {isValidListPrice && (
+                    <p className="font-mono text-[10px] tabular-nums text-slate-400">
+                      Líquido ({100 - feePercent}%): {estimatedNet.toFixed(4)} ETH
+                    </p>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={!isValidListPrice || isListingBusy}
+                    className="w-full rounded-lg bg-emerald-500 px-3 py-1.5 font-semibold text-[#050816] hover:bg-emerald-400 disabled:opacity-60"
+                  >
+                    {isListingBusy ? 'Publicando...' : 'Colocar à venda'}
+                  </button>
+                </form>
+              )}
             </div>
+          )}
 
-            {isEditing && (
-              <form
-                onSubmit={handleSaveCustomization}
-                className="mt-3 space-y-3"
+          {isOwner && (
+            <div className="rounded-lg border border-slate-400/15 bg-slate-900/50">
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenAccordion((prev) =>
+                    prev === 'custom' ? null : 'custom',
+                  )
+                }
+                className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-sky-300"
               >
-                <div>
-                  <label className="block text-[11px] text-slate-400">
-                    Nome do terreno (máx. 40)
-                  </label>
+                <span>Personalizar Terreno</span>
+                <span>{openAccordion === 'custom' ? '−' : '+'}</span>
+              </button>
+              {openAccordion === 'custom' && (
+                <form
+                  onSubmit={handleSaveCustomization}
+                  className="space-y-2.5 border-t border-slate-400/10 p-3 text-xs"
+                >
                   <input
                     type="text"
                     maxLength={40}
                     value={labelInput}
                     onChange={(e) => setLabelInput(e.target.value)}
-                    placeholder="ex.: Cidadela Atlântica"
-                    className="mt-1 w-full rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-500/60"
+                    placeholder="Nome do terreno (máx. 40)"
+                    className="w-full rounded-lg border border-slate-400/20 bg-slate-950 px-2.5 py-1.5 text-white outline-none focus:border-[#22D3EE]"
                   />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-slate-400">
-                    Descrição curta (máx. 240)
-                  </label>
                   <textarea
                     rows={2}
                     maxLength={240}
                     value={descriptionInput}
                     onChange={(e) => setDescriptionInput(e.target.value)}
-                    placeholder="Descreva seu projeto ou ponto de interesse..."
-                    className="mt-1 w-full resize-none rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-500/60"
+                    placeholder="Descrição curta (máx. 240)"
+                    className="w-full resize-none rounded-lg border border-slate-400/20 bg-slate-950 px-2.5 py-1.5 text-white outline-none focus:border-[#22D3EE]"
                   />
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] text-slate-400">
-                      Cor no globo
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setColorInput(null)}
-                      className="text-[11px] text-slate-400 underline hover:text-slate-200"
-                    >
-                      Resetar cor
-                    </button>
-                  </div>
-
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {COLOR_PALETTE.map((hex) => (
                       <button
                         key={hex}
                         type="button"
                         onClick={() => setColorInput(hex)}
-                        aria-label={`Cor ${hex}`}
-                        className={`h-5 w-5 rounded-full border transition ${
+                        className={`h-4 w-4 rounded-full border ${
                           colorInput?.toLowerCase() === hex.toLowerCase()
-                            ? 'scale-110 border-white ring-2 ring-sky-400/60'
-                            : 'border-white/20 hover:scale-105'
+                            ? 'scale-110 border-white ring-1 ring-[#22D3EE]'
+                            : 'border-white/20'
                         }`}
                         style={{ backgroundColor: hex }}
                       />
                     ))}
-
                     <input
                       type="color"
-                      aria-label="Seletor de cor livre"
-                      value={colorInput ?? '#c084fc'}
+                      value={colorInput ?? '#f59e0b'}
                       onChange={(e) => setColorInput(e.target.value)}
-                      className="h-6 w-7 cursor-pointer rounded border border-slate-700 bg-transparent p-0"
+                      className="h-5 w-6 cursor-pointer rounded border border-slate-700 bg-transparent p-0"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setColorInput(null)}
+                      className="ml-auto text-[10px] text-slate-400 underline"
+                    >
+                      Resetar
+                    </button>
                   </div>
-                </div>
+                  <button
+                    type="submit"
+                    disabled={isSavingCustomization}
+                    className="w-full rounded-lg bg-[#22D3EE] px-3 py-1.5 font-semibold text-[#050816] hover:bg-cyan-300 disabled:opacity-60"
+                  >
+                    {isSavingCustomization ? 'Salvando...' : 'Salvar'}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
 
-                <button
-                  type="submit"
-                  disabled={isSavingCustomization}
-                  className="w-full rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-60"
-                >
-                  {isSavingCustomization ? 'Salvando...' : 'Salvar alterações'}
-                </button>
-              </form>
+          <div className="rounded-lg border border-slate-400/15 bg-slate-900/50">
+            <button
+              type="button"
+              onClick={() =>
+                setOpenAccordion((prev) =>
+                  prev === 'history' ? null : 'history',
+                )
+              }
+              className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-slate-300"
+            >
+              <span>Histórico ({history.length})</span>
+              <span>{openAccordion === 'history' ? '−' : '+'}</span>
+            </button>
+            {openAccordion === 'history' && (
+              <div className="border-t border-slate-400/10 p-2.5 text-[11px]">
+                {isLoadingHistory ? (
+                  <p className="text-slate-500">Carregando...</p>
+                ) : history.length === 0 ? (
+                  <p className="text-slate-500">Sem transações registradas.</p>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {history.map((tx) => (
+                      <li
+                        key={tx.id}
+                        className="rounded border border-slate-400/10 bg-slate-950/70 p-2"
+                      >
+                        <div className="flex justify-between">
+                          <span className="font-medium text-sky-300">
+                            {tx.type === 'SECONDARY_SALE'
+                              ? 'Revenda'
+                              : 'Primária'}
+                          </span>
+                          <span className="font-mono tabular-nums text-white">
+                            {Number(tx.grossPrice).toFixed(3)} ETH
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-slate-400">
+                          {tx.buyerName || shortenAddress(tx.buyerAddress)}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
-        )}
-
-        {/* Histórico do Lote */}
-        <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-          <span className="block text-xs font-medium text-slate-300">
-            Histórico de Transações
-          </span>
-          {isLoadingHistory ? (
-            <p className="mt-1.5 text-[11px] text-slate-500">Carregando...</p>
-          ) : history.length === 0 ? (
-            <p className="mt-1.5 text-[11px] text-slate-500">
-              Nenhuma transação registrada ainda.
-            </p>
-          ) : (
-            <ul className="mt-2 space-y-2">
-              {history.map((tx) => (
-                <li
-                  key={tx.id}
-                  className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-2 text-[11px]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={`font-semibold ${
-                        tx.type === 'SECONDARY_SALE'
-                          ? 'text-emerald-300'
-                          : 'text-sky-300'
-                      }`}
-                    >
-                      {tx.type === 'SECONDARY_SALE'
-                        ? 'Revenda'
-                        : 'Aquisição Primária'}
-                    </span>
-                    <span className="font-mono text-white">
-                      {Number(tx.grossPrice).toFixed(2)} ETH
-                    </span>
-                  </div>
-                  <p className="mt-0.5 truncate text-slate-400">
-                    {tx.sellerAddress
-                      ? `${tx.sellerName || shortenAddress(tx.sellerAddress)} → `
-                      : 'Gênesis → '}
-                    <span className="text-slate-200">
-                      {tx.buyerName || shortenAddress(tx.buyerAddress)}
-                    </span>
-                  </p>
-                  <p className="mt-0.5 text-[10px] text-slate-500">
-                    {new Date(tx.createdAt).toLocaleString('pt-BR')}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
-
-        {/* Mensagem de erro */}
-        {errorMessage && (
-          <div
-            role="alert"
-            className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200"
-          >
-            {errorMessage}
-          </div>
-        )}
       </div>
-
-      {/* Botão de compra primária (apenas se disponível) */}
-      {isAvailable && (
-        <div className="mt-5 border-t border-slate-800/80 pt-4">
-          <button
-            type="button"
-            disabled={!canBuyPrimary}
-            onClick={handleBuyPrimaryClick}
-            className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-              canBuyPrimary
-                ? 'bg-sky-500 text-slate-950 shadow-[0_0_20px_rgba(14,165,233,0.35)] hover:bg-sky-400'
-                : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-400'
-            }`}
-          >
-            {getPrimaryButtonLabel()}
-          </button>
-        </div>
-      )}
     </aside>
   );
 }

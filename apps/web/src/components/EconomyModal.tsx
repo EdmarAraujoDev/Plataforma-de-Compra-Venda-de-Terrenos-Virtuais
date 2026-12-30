@@ -108,7 +108,7 @@ export function EconomyModal({
       aria-labelledby="economy-modal-title"
       className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/85 p-3 sm:p-6"
     >
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-sky-500/25 bg-slate-950 shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-slate-400/20 bg-[#0b1120] shadow-xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800/80 px-5 py-4">
           <div>

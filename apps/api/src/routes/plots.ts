@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { isValidCell } from 'h3-js';
+import { getResolution, isValidCell } from 'h3-js';
 import {
   createPublicClient,
   decodeEventLog,
@@ -10,8 +10,11 @@ import {
 } from 'viem';
 import { baseSepolia, hardhat } from 'viem/chains';
 import {
+  getParentCell,
   h3IndexToUint64,
+  isPlotResolution,
   PLANET_LAND_ABI,
+  PLOT_RESOLUTION,
   type EconomyBiomeBreakdown,
   type EconomyRarityBreakdown,
   type LandBiome,
@@ -21,6 +24,7 @@ import {
   type PlanetEconomyStats,
   type PlanetStats,
   type PlotActivityItem,
+  type PlotOverviewItem,
   type PlotSearchResult,
   type PlotTransaction,
   type PlotTransactionType,
@@ -31,11 +35,13 @@ import { pool } from '../db/postgres.js';
 import {
   getCachedActivity,
   getCachedEconomy,
+  getCachedOverview,
   getCachedPlanetStats,
   getCachedPlots,
   invalidatePlanetCaches,
   setCachedActivity,
   setCachedEconomy,
+  setCachedOverview,
   setCachedPlanetStats,
   setCachedPlots,
 } from '../db/redis.js';
@@ -181,6 +187,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     };
 
     for (const row of result.rows) {
+      if (!isPlotResolution(row.h3_index)) continue;
       const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
       if (meta.releasePhase === 1 && meta.biome !== 'OCEAN') {
         phase1Sold++;
@@ -283,6 +290,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     };
 
     for (const row of soldPlotsRes.rows) {
+      if (!isPlotResolution(row.h3_index)) continue;
       const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
       if (meta.biome !== 'OCEAN' && meta.releasePhase === 1) {
         soldPhase1Count++;
@@ -303,6 +311,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     };
 
     for (const row of activeListingsRes.rows) {
+      if (!isPlotResolution(row.h3_index)) continue;
       const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
       listingsByRarityCount[meta.rarity]++;
       const priceMicro = parseMicroUnits(row.price);
@@ -436,27 +445,143 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  app.get('/api/plots', async (_request, reply) => {
-    const cached = await getCachedPlots();
-    if (cached) {
-      reply.header('X-Cache', 'HIT');
-      return reply.status(200).send(JSON.parse(cached) as LandPlot[]);
-    }
+  app.get<{ Querystring: { macroRes?: string } }>(
+    '/api/plots/overview',
+    async (request, reply) => {
+      const macroRes = Number(request.query?.macroRes) === 3 ? 3 : 2;
+      const cached = await getCachedOverview(macroRes);
+      if (cached) {
+        reply.header('X-Cache', 'HIT');
+        return reply.status(200).send(JSON.parse(cached) as PlotOverviewItem[]);
+      }
 
-    const result = await pool.query<LandPlotRow>(
-      `
-      SELECT ${PLOT_SELECT_FIELDS}
-      ${PLOT_FROM_JOINS}
-      ORDER BY lp.updated_at DESC
-      `,
-    );
+      const result = await pool.query<{
+        h3_index: string;
+        has_listing: boolean;
+      }>(`
+        SELECT
+          lp.h3_index,
+          (pl.id IS NOT NULL) AS has_listing
+        FROM land_plots lp
+        LEFT JOIN plot_listings pl
+          ON pl.h3_index = lp.h3_index AND pl.status = 'ACTIVE'
+        WHERE lp.status = 'SOLD'
+      `);
 
-    const plots = result.rows.map(mapRowToLandPlot);
-    await setCachedPlots(JSON.stringify(plots));
+      const agg = new Map<string, PlotOverviewItem>();
+      for (const row of result.rows) {
+        if (!isPlotResolution(row.h3_index)) continue;
+        const macroCell = getParentCell(row.h3_index, macroRes);
+        const existing = agg.get(macroCell) ?? {
+          macroCell,
+          soldCount: 0,
+          listedCount: 0,
+          hasActiveListing: false,
+        };
+        existing.soldCount++;
+        if (row.has_listing) {
+          existing.listedCount++;
+          existing.hasActiveListing = true;
+        }
+        agg.set(macroCell, existing);
+      }
 
-    reply.header('X-Cache', 'MISS');
-    return reply.status(200).send(plots);
-  });
+      const overview = Array.from(agg.values());
+      await setCachedOverview(macroRes, JSON.stringify(overview));
+      reply.header('X-Cache', 'MISS');
+      return reply.status(200).send(overview);
+    },
+  );
+
+  app.get<{ Querystring: { bbox?: string; parents?: string } }>(
+    '/api/plots',
+    async (request, reply) => {
+      const rawBbox = request.query?.bbox?.trim();
+      const rawParents = request.query?.parents?.trim();
+
+      if (!rawBbox && !rawParents) {
+        const cached = await getCachedPlots();
+        if (cached) {
+          reply.header('X-Cache', 'HIT');
+          return reply.status(200).send(JSON.parse(cached) as LandPlot[]);
+        }
+
+        const result = await pool.query<LandPlotRow>(
+          `
+          SELECT ${PLOT_SELECT_FIELDS}
+          ${PLOT_FROM_JOINS}
+          ORDER BY lp.updated_at DESC
+          LIMIT 2000
+          `,
+        );
+
+        const plots = result.rows
+          .filter((row) => isPlotResolution(row.h3_index))
+          .map(mapRowToLandPlot);
+        await setCachedPlots(JSON.stringify(plots));
+
+        reply.header('X-Cache', 'MISS');
+        return reply.status(200).send(plots);
+      }
+
+      if (rawBbox) {
+        const parts = rawBbox.split(',').map(Number);
+        if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) {
+          return reply.status(400).send({ error: 'Invalid bbox format' });
+        }
+        const [minLng, minLat, maxLng, maxLat] = parts;
+        const result = await pool.query<LandPlotRow>(
+          `
+          SELECT ${PLOT_SELECT_FIELDS}
+          ${PLOT_FROM_JOINS}
+          WHERE ST_Intersects(lp.geom, ST_MakeEnvelope($1, $2, $3, $4, 4326))
+          ORDER BY lp.updated_at DESC
+          LIMIT 2000
+          `,
+          [minLng, minLat, maxLng, maxLat],
+        );
+        return reply
+          .status(200)
+          .send(
+            result.rows
+              .filter((row) => isPlotResolution(row.h3_index))
+              .map(mapRowToLandPlot),
+          );
+      }
+
+      // Filtro ?parents=h3_a,h3_b,...
+      const parentList = (rawParents ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => isValidCell(s) && getResolution(s) < PLOT_RESOLUTION);
+
+      if (parentList.length === 0) {
+        return reply.status(200).send([]);
+      }
+
+      const parentRes = getResolution(parentList[0]);
+      const parentSet = new Set(parentList);
+
+      const result = await pool.query<LandPlotRow>(
+        `
+        SELECT ${PLOT_SELECT_FIELDS}
+        ${PLOT_FROM_JOINS}
+        ORDER BY lp.updated_at DESC
+        LIMIT 2000
+        `,
+      );
+
+      const filtered = result.rows
+        .filter(
+          (row) =>
+            isPlotResolution(row.h3_index) &&
+            parentSet.has(getParentCell(row.h3_index, parentRes)),
+        )
+        .map(mapRowToLandPlot);
+
+      return reply.status(200).send(filtered);
+    },
+  );
 
   app.get('/api/my-plots', async (request, reply) => {
     const user = await authenticateBetaUser(request);
@@ -476,7 +601,13 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       [user.walletAddress],
     );
 
-    return reply.status(200).send(result.rows.map(mapRowToLandPlot));
+    return reply
+      .status(200)
+      .send(
+        result.rows
+          .filter((row) => isPlotResolution(row.h3_index))
+          .map(mapRowToLandPlot),
+      );
   });
 
   app.get<{ Querystring: { q?: string } }>(
@@ -491,7 +622,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       const results: PlotSearchResult[] = [];
       let exactH3Included: string | null = null;
 
-      if (isValidCell(normalizedH3)) {
+      if (isPlotResolution(normalizedH3)) {
         exactH3Included = normalizedH3;
         const exactRes = await pool.query<LandPlotRow>(
           `
@@ -558,6 +689,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
         );
 
         for (const row of textRes.rows) {
+          if (!isPlotResolution(row.h3_index)) continue;
           const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
           results.push({
             h3Index: row.h3_index,
@@ -586,9 +718,9 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const { h3Index } = request.params;
 
-      if (!isValidCell(h3Index)) {
+      if (!isPlotResolution(h3Index)) {
         return reply.status(400).send({
-          error: 'Invalid h3Index',
+          error: `h3Index deve ser uma célula válida da Resolução ${PLOT_RESOLUTION}`,
           h3Index,
         });
       }
@@ -629,9 +761,9 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const { h3Index } = request.params;
 
-      if (!isValidCell(h3Index)) {
+      if (!isPlotResolution(h3Index)) {
         return reply.status(400).send({
-          error: 'Invalid h3Index',
+          error: `h3Index deve ser uma célula válida da Resolução ${PLOT_RESOLUTION}`,
           h3Index,
         });
       }
@@ -685,9 +817,9 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     const { h3Index } = request.params;
     const txHash = request.body?.txHash?.trim();
 
-    if (!isValidCell(h3Index)) {
+    if (!isPlotResolution(h3Index)) {
       return reply.status(400).send({
-        error: 'Invalid h3Index',
+        error: `h3Index deve ser uma célula válida da Resolução ${PLOT_RESOLUTION}`,
         h3Index,
       });
     }
@@ -872,9 +1004,9 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
     const { h3Index } = request.params;
 
-    if (!isValidCell(h3Index)) {
+    if (!isPlotResolution(h3Index)) {
       return reply.status(400).send({
-        error: 'Invalid h3Index',
+        error: `h3Index deve ser uma célula válida da Resolução ${PLOT_RESOLUTION}`,
         h3Index,
       });
     }
@@ -1005,9 +1137,9 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const { h3Index } = request.params;
-    if (!isValidCell(h3Index)) {
+    if (!isPlotResolution(h3Index)) {
       return reply.status(400).send({
-        error: 'Invalid h3Index',
+        error: `h3Index deve ser uma célula válida da Resolução ${PLOT_RESOLUTION}`,
         h3Index,
       });
     }

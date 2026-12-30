@@ -65,7 +65,7 @@ export function MarketplaceDrawer({
   return (
     <aside
       aria-label="Mercado Secundário"
-      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[75vh] flex-col rounded-t-2xl border border-emerald-500/25 bg-slate-950/90 p-4 shadow-2xl backdrop-blur-xl md:bottom-5 md:left-5 md:right-auto md:top-[16.25rem] md:max-h-none md:w-80 md:rounded-2xl"
+      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[75vh] flex-col rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.92] p-4 shadow-sm md:bottom-24 md:left-4 md:right-auto md:top-36 md:max-h-none md:w-80 md:rounded-xl"
     >
       <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
         <div>
@@ -166,8 +166,8 @@ export function MarketplaceDrawer({
                   </p>
                 </div>
 
-                <span className="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] font-semibold text-emerald-300">
-                  {Number(item.price).toFixed(2)} ETH
+                <span className="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] font-semibold tabular-nums text-emerald-300">
+                  {Number(item.price).toFixed(3)} ETH
                 </span>
               </button>
             );

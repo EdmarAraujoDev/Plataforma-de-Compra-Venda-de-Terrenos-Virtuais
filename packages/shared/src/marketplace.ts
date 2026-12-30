@@ -41,3 +41,10 @@ export interface BuyListingResponse {
   transaction: PlotTransaction;
   buyerBalance: string;
 }
+
+export interface PlotOverviewItem {
+  macroCell: string;
+  soldCount: number;
+  listedCount: number;
+  hasActiveListing: boolean;
+}

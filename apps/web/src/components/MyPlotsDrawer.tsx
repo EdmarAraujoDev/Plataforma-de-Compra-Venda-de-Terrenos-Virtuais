@@ -46,7 +46,7 @@ export function MyPlotsDrawer({
   return (
     <aside
       aria-label="Meus Terrenos"
-      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[72vh] flex-col rounded-t-2xl border border-sky-500/25 bg-slate-950/88 p-4 shadow-2xl backdrop-blur-xl md:bottom-5 md:left-5 md:right-auto md:top-[16.25rem] md:max-h-none md:w-72 md:rounded-2xl"
+      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[72vh] flex-col rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.92] p-4 shadow-sm md:bottom-24 md:left-4 md:right-auto md:top-36 md:max-h-none md:w-72 md:rounded-xl"
     >
       <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
         <div>
@@ -103,7 +103,7 @@ export function MyPlotsDrawer({
                 />
 
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-semibold text-white">
+                  <p className="truncate font-mono text-xs font-semibold tabular-nums text-white">
                     {plot.label || shortenH3(plot.h3Index)}
                   </p>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">

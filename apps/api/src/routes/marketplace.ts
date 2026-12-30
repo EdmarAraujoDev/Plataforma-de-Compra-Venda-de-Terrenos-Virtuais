@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { isValidCell } from 'h3-js';
-import type {
-  BuyListingResponse,
-  MarketplaceListing,
-  PlotTransaction,
+import {
+  isPlotResolution,
+  PLOT_RESOLUTION,
+  type BuyListingResponse,
+  type MarketplaceListing,
+  type PlotTransaction,
 } from '@virtual-planet/shared';
 import { env } from '../config/env.js';
 import { pool } from '../db/postgres.js';
@@ -121,9 +122,9 @@ export async function marketplaceRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const h3Index = request.body?.h3Index?.trim() ?? '';
-    if (!isValidCell(h3Index)) {
+    if (!isPlotResolution(h3Index)) {
       return reply.status(400).send({
-        error: 'h3Index inválido.',
+        error: `h3Index deve ser uma célula válida da Resolução ${PLOT_RESOLUTION}.`,
       });
     }
 
@@ -224,8 +225,10 @@ export async function marketplaceRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const { h3Index } = request.params;
-      if (!isValidCell(h3Index)) {
-        return reply.status(400).send({ error: 'h3Index inválido.' });
+      if (!isPlotResolution(h3Index)) {
+        return reply.status(400).send({
+          error: `h3Index deve ser uma célula válida da Resolução ${PLOT_RESOLUTION}.`,
+        });
       }
 
       const activeRes = await pool.query<{
@@ -281,8 +284,10 @@ export async function marketplaceRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const { h3Index } = request.params;
-      if (!isValidCell(h3Index)) {
-        return reply.status(400).send({ error: 'h3Index inválido.' });
+      if (!isPlotResolution(h3Index)) {
+        return reply.status(400).send({
+          error: `h3Index deve ser uma célula válida da Resolução ${PLOT_RESOLUTION}.`,
+        });
       }
 
       const client = await pool.connect();

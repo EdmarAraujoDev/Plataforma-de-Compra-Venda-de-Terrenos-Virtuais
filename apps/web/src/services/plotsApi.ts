@@ -7,6 +7,7 @@ import type {
   PlanetEconomyStats,
   PlanetStats,
   PlotActivityItem,
+  PlotOverviewItem,
   PlotSearchResult,
   PlotTransaction,
   UpdatePlotCustomizationInput,
@@ -133,6 +134,36 @@ export async function searchPlots(query: string): Promise<PlotSearchResult[]> {
     throw new ApiError('Falha ao buscar lotes', response.status);
   }
   return (await response.json()) as PlotSearchResult[];
+}
+
+export async function fetchPlotsOverview(
+  macroRes: 2 | 3 = 2,
+): Promise<PlotOverviewItem[]> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/plots/overview?macroRes=${macroRes}`,
+  );
+  if (!response.ok) {
+    throw new ApiError(
+      'Falha ao carregar visão orbital do planeta',
+      response.status,
+    );
+  }
+  return (await response.json()) as PlotOverviewItem[];
+}
+
+export async function fetchPlotsByParents(
+  parents: string[],
+  signal?: AbortSignal,
+): Promise<LandPlot[]> {
+  if (parents.length === 0) return [];
+  const response = await fetch(
+    `${API_BASE_URL}/api/plots?parents=${encodeURIComponent(parents.join(','))}`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new ApiError('Falha ao carregar lotes da região', response.status);
+  }
+  return (await response.json()) as LandPlot[];
 }
 
 export async function fetchPlots(): Promise<LandPlot[]> {
