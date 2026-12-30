@@ -1,4 +1,4 @@
-import type { LandPlot } from '@virtual-planet/shared';
+import type { LandPlot, PlanetStats } from '@virtual-planet/shared';
 
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || 'http://localhost:3001';
@@ -11,6 +11,17 @@ export class ApiError extends Error {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+export async function fetchPlanetStats(): Promise<PlanetStats> {
+  const response = await fetch(`${API_BASE_URL}/api/planet/stats`);
+  if (!response.ok) {
+    throw new ApiError(
+      'Falha ao carregar estatísticas do planeta',
+      response.status,
+    );
+  }
+  return (await response.json()) as PlanetStats;
 }
 
 export async function fetchPlots(): Promise<LandPlot[]> {

@@ -3,9 +3,10 @@ import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Stars } from '@react-three/drei';
 import * as THREE from 'three';
 import type { LandPlot } from '@virtual-planet/shared';
-import { H3PlanetGrid } from './H3PlanetGrid';
+import { H3PlanetGrid, type GridViewMode } from './H3PlanetGrid';
 
 export interface PlanetCanvasProps {
+  viewMode: GridViewMode;
   soldPlots: Map<string, LandPlot>;
   hoveredH3: string | null;
   selectedH3: string | null;
@@ -71,6 +72,7 @@ function PlanetCore() {
 }
 
 export function PlanetCanvas({
+  viewMode,
   soldPlots,
   hoveredH3,
   selectedH3,
@@ -114,6 +116,7 @@ export function PlanetCanvas({
         <H3PlanetGrid
           radius={2.01}
           resolution={2}
+          viewMode={viewMode}
           soldPlots={soldPlots}
           hoveredH3={hoveredH3}
           selectedH3={selectedH3}

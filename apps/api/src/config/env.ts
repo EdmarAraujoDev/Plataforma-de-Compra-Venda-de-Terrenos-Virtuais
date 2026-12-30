@@ -1,13 +1,22 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { getPlanetLandAddress } from '@virtual-planet/shared';
+import {
+  ACTIVE_RELEASE_PHASE,
+  getPlanetLandAddress,
+  type ReleasePhase,
+} from '@virtual-planet/shared';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 dotenv.config({ path: path.resolve(__dirname, '../../../../.env') });
 
 const chainId = Number(process.env.CHAIN_ID) || 84532;
+const rawPhase = Number(process.env.ACTIVE_RELEASE_PHASE);
+const activeReleasePhase: ReleasePhase =
+  rawPhase === 1 || rawPhase === 2 || rawPhase === 3
+    ? rawPhase
+    : ACTIVE_RELEASE_PHASE;
 
 export const env = {
   port: Number(process.env.PORT) || 3001,
@@ -21,5 +30,6 @@ export const env = {
   chainId,
   planetLandContractAddress: (process.env.PLANET_LAND_CONTRACT_ADDRESS ||
     getPlanetLandAddress(chainId)) as `0x${string}`,
-  enableClaimBeta: process.env.ENABLE_CLAIM_BETA === 'true',
+  activeReleasePhase,
+  enableClaimBeta: process.env.ENABLE_CLAIM_BETA !== 'false',
 };

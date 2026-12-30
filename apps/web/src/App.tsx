@@ -1,29 +1,68 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { LandPlot } from '@virtual-planet/shared';
+import { cellToLatLng, isPentagon } from 'h3-js';
+import {
+  computePlotMetadata,
+  type LandPlot,
+  type PlanetStats,
+} from '@virtual-planet/shared';
+import type { GridViewMode } from './components/H3PlanetGrid';
 import { PlanetCanvas } from './components/PlanetCanvas';
 import { PlotInspector } from './components/PlotInspector';
 import { WalletButton } from './components/WalletButton';
-import { fetchPlotDetails, fetchPlots } from './services/plotsApi';
+import {
+  fetchPlanetStats,
+  fetchPlotDetails,
+  fetchPlots,
+} from './services/plotsApi';
 
 function buildDefaultPlot(h3Index: string): LandPlot {
+  const [lat, lng] = cellToLatLng(h3Index);
+  const meta = computePlotMetadata({
+    lat,
+    lng,
+    h3Index,
+    isPentagon: isPentagon(h3Index),
+  });
+
   return {
     h3Index,
     ownerAddress: null,
     status: 'AVAILABLE',
-    price: '0.001',
+    price: meta.basePrice,
+    biome: meta.biome,
+    rarity: meta.rarity,
+    releasePhase: meta.releasePhase,
+    locked: meta.locked,
+    center: { lat, lng },
   };
 }
 
+const VIEW_MODES: Array<{ id: GridViewMode; label: string }> = [
+  { id: 'biomes', label: 'Biomas' },
+  { id: 'phases', label: 'Fases' },
+  { id: 'rarity', label: 'Raridade' },
+];
+
 export default function App() {
   const [totalPlots, setTotalPlots] = useState<number>(0);
+  const [viewMode, setViewMode] = useState<GridViewMode>('biomes');
   const [occupiedPlots, setOccupiedPlots] = useState<Map<string, LandPlot>>(
     () => new Map(),
   );
+  const [planetStats, setPlanetStats] = useState<PlanetStats | null>(null);
   const [hoveredH3, setHoveredH3] = useState<string | null>(null);
   const [selectedH3, setSelectedH3] = useState<string | null>(null);
   const [selectedPlot, setSelectedPlot] = useState<LandPlot | null>(null);
   const [isLoadingPlot, setIsLoadingPlot] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const refreshStats = useCallback(() => {
+    fetchPlanetStats()
+      .then((stats) => setPlanetStats(stats))
+      .catch(() => {
+        // Ignora erro silenciosamente caso API esteja offline
+      });
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -46,10 +85,12 @@ export default function App() {
         );
       });
 
+    refreshStats();
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshStats]);
 
   const hoveredPlot = useMemo(() => {
     if (!hoveredH3) return null;
@@ -85,17 +126,21 @@ export default function App() {
     [occupiedPlots],
   );
 
-  const handlePlotMinted = useCallback((updatedPlot: LandPlot) => {
-    setOccupiedPlots((prev) => {
-      const next = new Map(prev);
-      next.set(updatedPlot.h3Index, updatedPlot);
-      return next;
-    });
-    setSelectedPlot(updatedPlot);
-    setToastMessage(
-      `Terreno ${updatedPlot.h3Index} registrado on-chain com sucesso!`,
-    );
-  }, []);
+  const handlePlotClaimed = useCallback(
+    (updatedPlot: LandPlot) => {
+      setOccupiedPlots((prev) => {
+        const next = new Map(prev);
+        next.set(updatedPlot.h3Index, updatedPlot);
+        return next;
+      });
+      setSelectedPlot(updatedPlot);
+      setToastMessage(
+        `Lote ${updatedPlot.h3Index} adquirido com sucesso (Fase 1 — Beta)!`,
+      );
+      refreshStats();
+    },
+    [refreshStats],
+  );
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -103,12 +148,16 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
+  const isHoveredOcean = hoveredPlot?.biome === 'OCEAN';
   const isHoveredAvailable =
-    hoveredPlot?.status === 'AVAILABLE' || hoveredPlot?.status === 'available';
+    !isHoveredOcean &&
+    !hoveredPlot?.locked &&
+    (hoveredPlot?.status === 'AVAILABLE' || hoveredPlot?.status === 'available');
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#050816] text-slate-100">
       <PlanetCanvas
+        viewMode={viewMode}
         soldPlots={occupiedPlots}
         hoveredH3={hoveredH3}
         selectedH3={selectedH3}
@@ -117,26 +166,86 @@ export default function App() {
         onGridReady={handleGridReady}
       />
 
-      {/* HUD Superior Esquerdo */}
-      <header className="pointer-events-none fixed left-5 top-5 z-10 rounded-xl border border-sky-500/20 bg-slate-950/70 px-4 py-3 backdrop-blur-md">
-        <div className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]" />
-          <h1 className="text-sm font-semibold tracking-wide text-slate-100">
-            Planeta Virtual — Beta
-          </h1>
-        </div>
-        <p className="mt-1 text-xs text-slate-400">
-          Lotes geodésicos (H3 Res. 2):{' '}
-          <span className="font-mono font-medium text-sky-300">
-            {totalPlots > 0 ? totalPlots.toLocaleString('pt-BR') : '...'}
-          </span>
-          <span className="mx-2 text-slate-600">•</span>
-          Ocupados:{' '}
-          <span className="font-mono font-medium text-purple-300">
-            {occupiedPlots.size}
-          </span>
-        </p>
-      </header>
+      {/* HUD Superior Esquerdo: Título + Indicador de Escassez */}
+      <div className="pointer-events-none fixed left-5 top-5 z-10 flex flex-col gap-2.5">
+        <header className="rounded-xl border border-sky-500/20 bg-slate-950/70 px-4 py-3 backdrop-blur-md">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.85)]" />
+            <h1 className="text-sm font-semibold tracking-wide text-slate-100">
+              Planeta Virtual — Beta
+            </h1>
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Lotes geodésicos (H3 Res. 2):{' '}
+            <span className="font-mono font-medium text-sky-300">
+              {totalPlots > 0 ? totalPlots.toLocaleString('pt-BR') : '...'}
+            </span>
+            <span className="mx-2 text-slate-600">•</span>
+            Ocupados:{' '}
+            <span className="font-mono font-medium text-purple-300">
+              {occupiedPlots.size}
+            </span>
+          </p>
+        </header>
+
+        {/* Card de Escassez */}
+        <section className="w-72 rounded-xl border border-sky-500/20 bg-slate-950/75 px-4 py-3 backdrop-blur-md">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-emerald-300">
+              Fase 1 — Gênesis
+            </span>
+            <span className="font-mono text-slate-300">
+              {planetStats
+                ? `${planetStats.scarcityPercentage.toFixed(2)}%`
+                : '...'}
+            </span>
+          </div>
+
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-300"
+              style={{
+                width: `${Math.min(100, Math.max(planetStats?.scarcityPercentage ?? 0, 1))}%`,
+              }}
+            />
+          </div>
+
+          <p className="mt-1.5 font-mono text-[11px] text-slate-400">
+            {planetStats
+              ? `${planetStats.phase1Sold} / ${planetStats.phase1Total.toLocaleString('pt-BR')} lotes vendidos`
+              : 'Carregando métricas...'}
+          </p>
+
+          <div className="mt-2 flex items-center justify-between border-t border-slate-800/80 pt-2 text-[11px] text-slate-400">
+            <span>Fase 2: Bloqueada</span>
+            <span>Fase 3: Bloqueada</span>
+          </div>
+        </section>
+      </div>
+
+      {/* Camadas rápidas no HUD (Centro Superior) */}
+      <nav
+        aria-label="Camadas do planeta"
+        className="fixed left-1/2 top-5 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-xl border border-slate-800/90 bg-slate-950/80 p-1 shadow-lg backdrop-blur-md md:flex"
+      >
+        {VIEW_MODES.map((mode) => {
+          const active = viewMode === mode.id;
+          return (
+            <button
+              key={mode.id}
+              type="button"
+              onClick={() => setViewMode(mode.id)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                active
+                  ? 'bg-sky-500/20 text-sky-300 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)]'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {mode.label}
+            </button>
+          );
+        })}
+      </nav>
 
       {/* HUD Superior Direito (Carteira Web3) */}
       <WalletButton />
@@ -148,17 +257,33 @@ export default function App() {
           <span className="font-mono text-sky-300">{hoveredPlot.h3Index}</span>
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-              isHoveredAvailable
-                ? 'bg-emerald-500/15 text-emerald-300'
-                : 'bg-purple-500/15 text-purple-300'
+              isHoveredOcean
+                ? 'bg-blue-500/15 text-blue-300'
+                : isHoveredAvailable
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : hoveredPlot.status === 'SOLD'
+                    ? 'bg-purple-500/15 text-purple-300'
+                    : 'bg-slate-700/40 text-slate-300'
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                isHoveredAvailable ? 'bg-emerald-400' : 'bg-purple-400'
+                isHoveredOcean
+                  ? 'bg-blue-400'
+                  : isHoveredAvailable
+                    ? 'bg-emerald-400'
+                    : hoveredPlot.status === 'SOLD'
+                      ? 'bg-purple-400'
+                      : 'bg-slate-400'
               }`}
             />
-            {isHoveredAvailable ? 'Disponível' : 'Ocupado'}
+            {isHoveredOcean
+              ? 'Oceano'
+              : hoveredPlot.status === 'SOLD'
+                ? 'Ocupado'
+                : hoveredPlot.locked
+                  ? `Fase ${hoveredPlot.releasePhase} (Bloqueada)`
+                  : 'Disponível'}
           </span>
         </div>
       )}
@@ -171,7 +296,7 @@ export default function App() {
           setSelectedH3(null);
           setSelectedPlot(null);
         }}
-        onPlotMinted={handlePlotMinted}
+        onPlotClaimed={handlePlotClaimed}
       />
 
       {/* Toast / Aviso */}

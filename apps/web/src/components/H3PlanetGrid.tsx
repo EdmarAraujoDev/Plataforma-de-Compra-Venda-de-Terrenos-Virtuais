@@ -8,12 +8,19 @@ import {
   getRes0Cells,
   isPentagon,
 } from 'h3-js';
-import type { LandPlot } from '@virtual-planet/shared';
+import {
+  computePlotMetadata,
+  type LandPlot,
+  type PlotMetadata,
+} from '@virtual-planet/shared';
 import { latLngToVector3 } from '../utils/geo';
+
+export type GridViewMode = 'biomes' | 'phases' | 'rarity';
 
 export interface H3PlanetGridProps {
   radius?: number;
   resolution?: number;
+  viewMode: GridViewMode;
   soldPlots: Map<string, LandPlot>;
   hoveredH3: string | null;
   selectedH3: string | null;
@@ -22,12 +29,81 @@ export interface H3PlanetGridProps {
   onGridReady?: (totalCells: number) => void;
 }
 
+interface CellVertexRange {
+  h3Index: string;
+  startVertex: number;
+  vertexCount: number;
+  meta: PlotMetadata;
+}
+
 interface BuiltH3Grid {
   fillGeometry: THREE.BufferGeometry;
   lineGeometry: THREE.BufferGeometry;
-  soldGeometry: THREE.BufferGeometry;
   faceToH3Index: string[];
+  cellRanges: CellVertexRange[];
+  cellMetas: Map<string, PlotMetadata>;
   totalCells: number;
+}
+
+const PALETTE = {
+  ocean: new THREE.Color('#071d3b'),
+  plains: new THREE.Color('#10b981'),
+  forest: new THREE.Color('#059669'),
+  desert: new THREE.Color('#d97706'),
+  mountain: new THREE.Color('#94a3b8'),
+  lockedPhase2: new THREE.Color('#334155'),
+  lockedPhase3: new THREE.Color('#1e293b'),
+  phase1Open: new THREE.Color('#14b8a6'),
+  common: new THREE.Color('#0ea5e9'),
+  rare: new THREE.Color('#22d3ee'),
+  epic: new THREE.Color('#f59e0b'),
+  sold: new THREE.Color('#c084fc'),
+};
+
+function getCellColor(
+  meta: PlotMetadata,
+  isSold: boolean,
+  viewMode: GridViewMode,
+): THREE.Color {
+  if (isSold) {
+    return PALETTE.sold;
+  }
+
+  if (meta.biome === 'OCEAN') {
+    return PALETTE.ocean;
+  }
+
+  if (viewMode === 'phases') {
+    if (meta.releasePhase === 1) return PALETTE.phase1Open;
+    if (meta.releasePhase === 2) return PALETTE.lockedPhase2;
+    return PALETTE.lockedPhase3;
+  }
+
+  if (viewMode === 'rarity') {
+    if (meta.locked) return PALETTE.lockedPhase3;
+    if (meta.rarity === 'EPIC') return PALETTE.epic;
+    if (meta.rarity === 'RARE') return PALETTE.rare;
+    return PALETTE.common;
+  }
+
+  // Modo 'biomes'
+  if (meta.locked) {
+    return meta.releasePhase === 2
+      ? PALETTE.lockedPhase2
+      : PALETTE.lockedPhase3;
+  }
+
+  switch (meta.biome) {
+    case 'FOREST':
+      return PALETTE.forest;
+    case 'DESERT':
+      return PALETTE.desert;
+    case 'MOUNTAIN':
+      return PALETTE.mountain;
+    case 'PLAINS':
+    default:
+      return PALETTE.plains;
+  }
 }
 
 function appendCellGeometry(
@@ -39,7 +115,7 @@ function appendCellGeometry(
   fillColors: number[],
   linePositions?: number[],
   faceMap?: string[],
-) {
+): number {
   const [centerLat, centerLng] = cellToLatLng(h3Index);
   const center = latLngToVector3(centerLat, centerLng, radius);
   const boundary = cellToBoundary(h3Index);
@@ -111,6 +187,8 @@ function appendCellGeometry(
       faceMap.push(h3Index);
     }
   }
+
+  return count * 3;
 }
 
 interface CellHighlightProps {
@@ -203,6 +281,7 @@ function CellHighlight({
 export function H3PlanetGrid({
   radius = 2.01,
   resolution = 2,
+  viewMode,
   soldPlots,
   hoveredH3,
   selectedH3,
@@ -215,8 +294,9 @@ export function H3PlanetGrid({
   const {
     fillGeometry,
     lineGeometry,
-    soldGeometry,
     faceToH3Index,
+    cellRanges,
+    cellMetas,
     totalCells,
   } = useMemo<BuiltH3Grid>(() => {
     const res0Cells = getRes0Cells();
@@ -230,27 +310,27 @@ export function H3PlanetGrid({
     const fillNormals: number[] = [];
     const fillColors: number[] = [];
     const linePositions: number[] = [];
-    const soldPositions: number[] = [];
-    const soldNormals: number[] = [];
-    const soldColors: number[] = [];
     const faceMap: string[] = [];
+    const ranges: CellVertexRange[] = [];
+    const metas = new Map<string, PlotMetadata>();
 
-    const hexColor = new THREE.Color('#0ea5e9');
-    const pentagonColor = new THREE.Color('#38bdf8');
-    const soldColor = new THREE.Color('#a855f7');
+    let currentVertex = 0;
 
     for (const h3Index of cells) {
-      const isSold = soldPlots.has(h3Index);
-      const cellColor = isSold
-        ? soldColor
-        : isPentagon(h3Index)
-          ? pentagonColor
-          : hexColor;
+      const [lat, lng] = cellToLatLng(h3Index);
+      const meta = computePlotMetadata({
+        lat,
+        lng,
+        h3Index,
+        isPentagon: isPentagon(h3Index),
+      });
+      metas.set(h3Index, meta);
 
-      appendCellGeometry(
+      const initialColor = getCellColor(meta, false, 'biomes');
+      const vertexCount = appendCellGeometry(
         h3Index,
         radius,
-        cellColor,
+        initialColor,
         fillPositions,
         fillNormals,
         fillColors,
@@ -258,16 +338,14 @@ export function H3PlanetGrid({
         faceMap,
       );
 
-      if (isSold) {
-        appendCellGeometry(
-          h3Index,
-          radius + 0.002,
-          soldColor,
-          soldPositions,
-          soldNormals,
-          soldColors,
-        );
-      }
+      ranges.push({
+        h3Index,
+        startVertex: currentVertex,
+        vertexCount,
+        meta,
+      });
+
+      currentVertex += vertexCount;
     }
 
     const mergedFill = new THREE.BufferGeometry();
@@ -292,25 +370,37 @@ export function H3PlanetGrid({
     );
     mergedLines.computeBoundingSphere();
 
-    const mergedSold = new THREE.BufferGeometry();
-    mergedSold.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute(soldPositions, 3),
-    );
-    mergedSold.setAttribute(
-      'normal',
-      new THREE.Float32BufferAttribute(soldNormals, 3),
-    );
-    mergedSold.computeBoundingSphere();
-
     return {
       fillGeometry: mergedFill,
       lineGeometry: mergedLines,
-      soldGeometry: mergedSold,
       faceToH3Index: faceMap,
+      cellRanges: ranges,
+      cellMetas: metas,
       totalCells: cells.length,
     };
-  }, [radius, resolution, soldPlots]);
+  }, [radius, resolution]);
+
+  // Atualiza apenas o buffer de cores por vértice sem recriar a malha
+  useEffect(() => {
+    const colorAttr = fillGeometry.getAttribute(
+      'color',
+    ) as THREE.BufferAttribute;
+    const array = colorAttr.array as Float32Array;
+
+    for (const range of cellRanges) {
+      const isSold = soldPlots.has(range.h3Index);
+      const color = getCellColor(range.meta, isSold, viewMode);
+
+      for (let v = 0; v < range.vertexCount; v++) {
+        const idx = (range.startVertex + v) * 3;
+        array[idx] = color.r;
+        array[idx + 1] = color.g;
+        array[idx + 2] = color.b;
+      }
+    }
+
+    colorAttr.needsUpdate = true;
+  }, [fillGeometry, cellRanges, soldPlots, viewMode]);
 
   useEffect(() => {
     onGridReady?.(totalCells);
@@ -320,10 +410,9 @@ export function H3PlanetGrid({
     return () => {
       fillGeometry.dispose();
       lineGeometry.dispose();
-      soldGeometry.dispose();
       document.body.style.cursor = 'auto';
     };
-  }, [fillGeometry, lineGeometry, soldGeometry]);
+  }, [fillGeometry, lineGeometry]);
 
   const handlePointerDown = (event: ThreeEvent<PointerEvent>) => {
     pointerDownPos.current = { x: event.clientX, y: event.clientY };
@@ -337,7 +426,10 @@ export function H3PlanetGrid({
     const h3Index = faceToH3Index[faceIndex];
     if (!h3Index) return;
 
-    document.body.style.cursor = 'pointer';
+    const meta = cellMetas.get(h3Index);
+    document.body.style.cursor =
+      meta?.biome === 'OCEAN' ? 'default' : 'pointer';
+
     if (h3Index !== hoveredH3) {
       onHoverChange(h3Index);
     }
@@ -370,6 +462,9 @@ export function H3PlanetGrid({
     }
   };
 
+  const hoveredMeta = hoveredH3 ? cellMetas.get(hoveredH3) : undefined;
+  const isHoveredOcean = hoveredMeta?.biome === 'OCEAN';
+
   return (
     <group userData={{ faceToH3Index }}>
       {/* Malha principal interativa */}
@@ -384,18 +479,7 @@ export function H3PlanetGrid({
         <meshBasicMaterial
           vertexColors
           transparent
-          opacity={0.14}
-          depthWrite={false}
-          side={THREE.FrontSide}
-        />
-      </mesh>
-
-      {/* Lotes ocupados (SOLD) */}
-      <mesh geometry={soldGeometry} raycast={() => null}>
-        <meshBasicMaterial
-          color="#a855f7"
-          transparent
-          opacity={0.42}
+          opacity={0.48}
           depthWrite={false}
           side={THREE.FrontSide}
         />
@@ -406,19 +490,19 @@ export function H3PlanetGrid({
         <lineBasicMaterial
           color="#38bdf8"
           transparent
-          opacity={0.52}
+          opacity={0.28}
           depthWrite={false}
         />
       </lineSegments>
 
-      {/* Overlay de Hover (leve, sem reconstruir a malha) */}
+      {/* Overlay de Hover (discreto em oceanos) */}
       <CellHighlight
         h3Index={hoveredH3 && hoveredH3 !== selectedH3 ? hoveredH3 : null}
         radius={radius + 0.005}
-        fillColor="#7dd3fc"
-        fillOpacity={0.35}
-        borderColor="#e0f2fe"
-        borderOpacity={0.95}
+        fillColor={isHoveredOcean ? '#1e3a8a' : '#7dd3fc'}
+        fillOpacity={isHoveredOcean ? 0.1 : 0.35}
+        borderColor={isHoveredOcean ? '#3b82f6' : '#e0f2fe'}
+        borderOpacity={isHoveredOcean ? 0.25 : 0.95}
       />
 
       {/* Overlay de Lote Selecionado */}

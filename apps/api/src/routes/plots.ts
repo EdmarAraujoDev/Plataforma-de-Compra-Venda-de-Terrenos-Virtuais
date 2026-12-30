@@ -13,15 +13,23 @@ import {
   PLANET_LAND_ABI,
   type LandPlot,
   type LandPlotStatus,
+  type PlanetStats,
 } from '@virtual-planet/shared';
 import { env } from '../config/env.js';
 import { pool } from '../db/postgres.js';
 import {
+  getCachedPlanetStats,
   getCachedPlots,
   invalidatePlotsCache,
+  setCachedPlanetStats,
   setCachedPlots,
 } from '../db/redis.js';
-import { getH3Center, h3ToGeoJsonPolygon } from '../utils/h3.js';
+import {
+  getH3Center,
+  getPlotMetadata,
+  getStaticPlanetCounts,
+  h3ToGeoJsonPolygon,
+} from '../utils/h3.js';
 
 interface LandPlotRow {
   h3_index: string;
@@ -44,11 +52,16 @@ const publicClient = createPublicClient({
 });
 
 function mapRowToLandPlot(row: LandPlotRow): LandPlot {
+  const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
   return {
     h3Index: row.h3_index,
     ownerAddress: row.owner_address,
     status: row.status,
     price: row.price,
+    biome: meta.biome,
+    rarity: meta.rarity,
+    releasePhase: meta.releasePhase,
+    locked: meta.locked,
     ...(row.token_id ? { tokenId: row.token_id } : {}),
     ...(row.tx_hash ? { txHash: row.tx_hash } : {}),
     ...(row.chain_id !== null ? { chainId: row.chain_id } : {}),
@@ -58,6 +71,58 @@ function mapRowToLandPlot(row: LandPlotRow): LandPlot {
 }
 
 export async function plotsRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/api/planet/stats', async (_request, reply) => {
+    const cached = await getCachedPlanetStats();
+    if (cached) {
+      reply.header('X-Cache', 'HIT');
+      return reply.status(200).send(JSON.parse(cached) as PlanetStats);
+    }
+
+    const counts = getStaticPlanetCounts(env.activeReleasePhase);
+    const result = await pool.query<{ h3_index: string }>(
+      `
+      SELECT h3_index
+      FROM land_plots
+      WHERE status = 'SOLD'
+      `,
+    );
+
+    let phase1Sold = 0;
+    const soldByRarity = {
+      COMMON: 0,
+      RARE: 0,
+      EPIC: 0,
+    };
+
+    for (const row of result.rows) {
+      const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
+      if (meta.releasePhase === 1 && meta.biome !== 'OCEAN') {
+        phase1Sold++;
+      }
+      soldByRarity[meta.rarity]++;
+    }
+
+    const scarcityPercentage =
+      counts.phase1Total > 0
+        ? Number(((phase1Sold / counts.phase1Total) * 100).toFixed(2))
+        : 0;
+
+    const stats: PlanetStats = {
+      activeReleasePhase: env.activeReleasePhase,
+      phase1Total: counts.phase1Total,
+      phase1Sold,
+      totalSold: result.rows.length,
+      scarcityPercentage,
+      phase2Locked: counts.phase2Total,
+      phase3Locked: counts.phase3Total,
+      soldByRarity,
+    };
+
+    await setCachedPlanetStats(JSON.stringify(stats));
+    reply.header('X-Cache', 'MISS');
+    return reply.status(200).send(stats);
+  });
+
   app.get('/api/plots', async (_request, reply) => {
     const cached = await getCachedPlots();
     if (cached) {
@@ -105,11 +170,16 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(200).send(mapRowToLandPlot(result.rows[0]));
       }
 
+      const meta = getPlotMetadata(h3Index, env.activeReleasePhase);
       const defaultPlot: LandPlot = {
         h3Index,
         ownerAddress: null,
         status: 'AVAILABLE',
-        price: '0.001',
+        price: meta.basePrice,
+        biome: meta.biome,
+        rarity: meta.rarity,
+        releasePhase: meta.releasePhase,
+        locked: meta.locked,
         center: getH3Center(h3Index),
       };
 
@@ -137,7 +207,6 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
-    // Idempotência rápida antes da consulta RPC
     const existingResult = await pool.query<LandPlotRow>(
       `
       SELECT h3_index, owner_address, status, price, tx_hash, token_id, chain_id, updated_at
@@ -316,16 +385,33 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
+    const meta = getPlotMetadata(h3Index, env.activeReleasePhase);
+
+    if (meta.biome === 'OCEAN') {
+      return reply.status(403).send({
+        error: 'Área oceânica não disponível para compra',
+        h3Index,
+      });
+    }
+
+    if (meta.releasePhase > env.activeReleasePhase) {
+      return reply.status(403).send({
+        error: `Lote bloqueado: aguardando abertura da Fase ${meta.releasePhase}`,
+        h3Index,
+        releasePhase: meta.releasePhase,
+      });
+    }
+
     const geoJson = h3ToGeoJsonPolygon(h3Index);
 
     const result = await pool.query<LandPlotRow>(
       `
       INSERT INTO land_plots (h3_index, owner_address, status, price, geom, updated_at)
-      VALUES ($1, $2, 'SOLD', '0.05', ST_SetSRID(ST_GeomFromGeoJSON($3), 4326), NOW())
+      VALUES ($1, $2, 'SOLD', $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), NOW())
       ON CONFLICT (h3_index) DO NOTHING
       RETURNING h3_index, owner_address, status, price, tx_hash, token_id, chain_id, updated_at
       `,
-      [h3Index, ownerAddress, geoJson],
+      [h3Index, ownerAddress, meta.basePrice, geoJson],
     );
 
     if (result.rows.length === 0) {

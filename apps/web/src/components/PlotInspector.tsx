@@ -1,112 +1,63 @@
 import { useEffect, useState } from 'react';
 import { cellToLatLng, isPentagon } from 'h3-js';
-import { formatEther, parseEther } from 'viem';
-import {
-  useAccount,
-  useConnect,
-  usePublicClient,
-  useReadContract,
-  useSwitchChain,
-  useWriteContract,
-} from 'wagmi';
-import {
-  h3IndexToUint64,
-  PLANET_LAND_ABI,
-  type LandPlot,
+import type {
+  LandBiome,
+  LandPlot,
+  LandRarity,
+  ReleasePhase,
 } from '@virtual-planet/shared';
-import {
-  planetLandContractAddress,
-  targetChain,
-  targetChainId,
-} from '../lib/wagmi';
-import { ApiError, syncMintPlot } from '../services/plotsApi';
+import { ApiError, claimBetaPlot } from '../services/plotsApi';
+
+const BETA_TEST_OWNER_ADDRESS = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
 
 export interface PlotInspectorProps {
   plot: LandPlot | null;
   isLoading?: boolean;
   onClose: () => void;
-  onPlotMinted: (updatedPlot: LandPlot) => void;
+  onPlotClaimed: (updatedPlot: LandPlot) => void;
 }
 
-type MintStage =
-  | 'idle'
-  | 'awaiting_signature'
-  | 'confirming_tx'
-  | 'syncing_api';
+const BIOME_LABELS: Record<LandBiome, string> = {
+  OCEAN: 'Oceano',
+  PLAINS: 'Planícies',
+  FOREST: 'Floresta',
+  DESERT: 'Deserto',
+  MOUNTAIN: 'Montanha',
+};
+
+const RARITY_STYLES: Record<LandRarity, { label: string; className: string }> = {
+  COMMON: {
+    label: 'Comum',
+    className: 'border-sky-500/30 bg-sky-500/15 text-sky-300',
+  },
+  RARE: {
+    label: 'Raro',
+    className: 'border-cyan-400/40 bg-cyan-500/15 text-cyan-200',
+  },
+  EPIC: {
+    label: 'Épico',
+    className: 'border-amber-400/40 bg-amber-500/15 text-amber-300',
+  },
+};
 
 function shortenAddress(address: string): string {
   if (address.length <= 12) return address;
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
 }
 
-function parseMintError(error: unknown): string {
-  const message =
-    error instanceof Error
-      ? `${error.name} ${error.message}`
-      : String(error ?? '');
-
-  if (
-    message.includes('UserRejectedRequestError') ||
-    message.includes('User rejected') ||
-    message.includes('User denied')
-  ) {
-    return 'Assinatura cancelada na carteira.';
-  }
-
-  if (message.includes('PlotAlreadyMinted')) {
-    return 'Este lote já foi mintado on-chain por outro explorador.';
-  }
-
-  if (message.includes('InsufficientPayment')) {
-    return 'Valor enviado é inferior ao preço de mint do contrato.';
-  }
-
-  if (message.includes('insufficient funds')) {
-    return 'Saldo insuficiente na carteira para cobrir o valor e o gás.';
-  }
-
-  if (error instanceof ApiError) {
-    return error.message;
-  }
-
-  return 'Não foi possível concluir a transação. Tente novamente.';
-}
-
 export function PlotInspector({
   plot,
   isLoading = false,
   onClose,
-  onPlotMinted,
+  onPlotClaimed,
 }: PlotInspectorProps) {
   const [copied, setCopied] = useState(false);
-  const [mintStage, setMintStage] = useState<MintStage>('idle');
-  const [pendingTxHash, setPendingTxHash] = useState<`0x${string}` | null>(
-    null,
-  );
+  const [isClaiming, setIsClaiming] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const { isConnected, chain } = useAccount();
-  const { connect, connectors, isPending: isConnecting } = useConnect();
-  const { switchChain, isPending: isSwitching } = useSwitchChain();
-  const { writeContractAsync } = useWriteContract();
-  const publicClient = usePublicClient({ chainId: targetChainId });
-
-  const { data: contractMintPrice } = useReadContract({
-    address: planetLandContractAddress,
-    abi: PLANET_LAND_ABI,
-    functionName: 'mintPrice',
-    chainId: targetChainId,
-    query: {
-      enabled:
-        planetLandContractAddress !==
-        '0x0000000000000000000000000000000000000000',
-    },
-  });
 
   useEffect(() => {
     setCopied(false);
-    setMintStage('idle');
-    setPendingTxHash(null);
+    setIsClaiming(false);
     setErrorMessage(null);
   }, [plot?.h3Index]);
 
@@ -127,22 +78,13 @@ export function PlotInspector({
 
   const isAvailable =
     plot.status === 'AVAILABLE' || plot.status === 'available';
-  const isWrongNetwork = isConnected && chain?.id !== targetChainId;
+  const biome: LandBiome = plot.biome ?? 'PLAINS';
+  const rarity: LandRarity = plot.rarity ?? 'COMMON';
+  const releasePhase: ReleasePhase = plot.releasePhase ?? 1;
+  const isOcean = biome === 'OCEAN';
+  const isLocked = Boolean(plot.locked) || isOcean || releasePhase > 1;
   const [lat, lng] = cellToLatLng(plot.h3Index);
   const pentagon = isPentagon(plot.h3Index);
-
-  const fallbackPriceEth = '0.001';
-  const displayPriceEth =
-    typeof contractMintPrice === 'bigint'
-      ? formatEther(contractMintPrice)
-      : isAvailable
-        ? fallbackPriceEth
-        : plot.price;
-
-  const mintValueWei =
-    typeof contractMintPrice === 'bigint'
-      ? contractMintPrice
-      : parseEther(fallbackPriceEth);
 
   const handleCopy = async () => {
     try {
@@ -154,81 +96,40 @@ export function PlotInspector({
     }
   };
 
-  const handleBuyClick = async () => {
+  const handleClaimBeta = async () => {
+    if (!isAvailable || isLocked || isClaiming) return;
+
     setErrorMessage(null);
-
-    if (!isConnected) {
-      const connector = connectors[0];
-      if (connector) {
-        connect({ connector });
-      }
-      return;
-    }
-
-    if (isWrongNetwork) {
-      switchChain({ chainId: targetChainId });
-      return;
-    }
-
-    if (!publicClient) {
-      setErrorMessage('Cliente RPC indisponível para confirmar a transação.');
-      return;
-    }
+    setIsClaiming(true);
 
     try {
-      setMintStage('awaiting_signature');
-      const txHash = await writeContractAsync({
-        address: planetLandContractAddress,
-        abi: PLANET_LAND_ABI,
-        functionName: 'mintPlot',
-        args: [h3IndexToUint64(plot.h3Index)],
-        value: mintValueWei,
-        chainId: targetChainId,
-      });
-
-      setPendingTxHash(txHash);
-      setMintStage('confirming_tx');
-
-      await publicClient.waitForTransactionReceipt({
-        hash: txHash,
-        confirmations: 1,
-      });
-
-      setMintStage('syncing_api');
-      const syncedPlot = await syncMintPlot(plot.h3Index, txHash);
-      onPlotMinted(syncedPlot);
-      setMintStage('idle');
-      setPendingTxHash(null);
+      const claimedPlot = await claimBetaPlot(
+        plot.h3Index,
+        BETA_TEST_OWNER_ADDRESS,
+      );
+      onPlotClaimed(claimedPlot);
     } catch (error) {
-      setMintStage('idle');
-      setErrorMessage(parseMintError(error));
+      if (error instanceof ApiError) {
+        setErrorMessage(error.message);
+      } else {
+        setErrorMessage('Falha ao registrar a compra do lote.');
+      }
+    } finally {
+      setIsClaiming(false);
     }
   };
-
-  const isBusy =
-    mintStage !== 'idle' || isLoading || isConnecting || isSwitching;
 
   const getButtonLabel = () => {
     if (isLoading) return 'Sincronizando lote...';
     if (!isAvailable) return 'Terreno Ocupado';
-    if (!isConnected) {
-      return isConnecting ? 'Conectando...' : 'Conectar Carteira';
-    }
-    if (isWrongNetwork) {
-      return isSwitching ? 'Trocando rede...' : `Trocar para ${targetChain.name}`;
-    }
-    if (mintStage === 'awaiting_signature') return 'Confirme na carteira...';
-    if (mintStage === 'confirming_tx') return 'Confirmando na blockchain...';
-    if (mintStage === 'syncing_api') return 'Registrando no planeta...';
+    if (isOcean) return 'Área Oceânica';
+    if (releasePhase > 1) return `Liberação na Fase ${releasePhase}`;
+    if (isClaiming) return 'Registrando no PostGIS...';
     return 'Comprar Terreno';
   };
 
-  const explorerTxHash = pendingTxHash || plot.txHash;
-  const explorerChainId = pendingTxHash ? targetChainId : plot.chainId;
-  const explorerUrl =
-    explorerTxHash && explorerChainId === 84532
-      ? `https://sepolia.basescan.org/tx/${explorerTxHash}`
-      : null;
+  const canBuy = isAvailable && !isLocked && !isLoading && !isClaiming;
+  const rarityMeta = RARITY_STYLES[rarity];
 
   return (
     <aside
@@ -265,6 +166,33 @@ export function PlotInspector({
       </div>
 
       <div className="mt-4 space-y-3.5 overflow-y-auto pr-1 text-sm">
+        {/* Badges de Bioma, Raridade e Fase */}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center rounded-full border border-slate-700/80 bg-slate-900/90 px-2.5 py-0.5 text-xs font-medium text-slate-200">
+            Bioma: {BIOME_LABELS[biome]}
+          </span>
+
+          {!isOcean && (
+            <span
+              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${rarityMeta.className}`}
+            >
+              {rarityMeta.label}
+            </span>
+          )}
+
+          <span
+            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+              releasePhase === 1
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-slate-700 bg-slate-800/80 text-slate-400'
+            }`}
+          >
+            {releasePhase === 1
+              ? 'Fase 1 • Gênesis'
+              : `Fase ${releasePhase} • Bloqueada`}
+          </span>
+        </div>
+
         {/* ID do Lote */}
         <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
           <div className="flex items-center justify-between gap-2">
@@ -288,24 +216,40 @@ export function PlotInspector({
             <span className="block text-xs text-slate-400">Status</span>
             <span
               className={`mt-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                isAvailable
-                  ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                  : 'border border-purple-500/30 bg-purple-500/15 text-purple-300'
+                isOcean
+                  ? 'border border-blue-500/30 bg-blue-500/15 text-blue-300'
+                  : !isAvailable
+                    ? 'border border-purple-500/30 bg-purple-500/15 text-purple-300'
+                    : isLocked
+                      ? 'border border-slate-600/40 bg-slate-700/30 text-slate-300'
+                      : 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  isAvailable ? 'bg-emerald-400' : 'bg-purple-400'
+                  isOcean
+                    ? 'bg-blue-400'
+                    : !isAvailable
+                      ? 'bg-purple-400'
+                      : isLocked
+                        ? 'bg-slate-400'
+                        : 'bg-emerald-400'
                 }`}
               />
-              {isAvailable ? 'Disponível' : 'Ocupado'}
+              {isOcean
+                ? 'Oceano'
+                : !isAvailable
+                  ? 'Ocupado'
+                  : isLocked
+                    ? 'Bloqueado'
+                    : 'Disponível'}
             </span>
           </div>
 
           <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-            <span className="block text-xs text-slate-400">Preço de Mint</span>
+            <span className="block text-xs text-slate-400">Preço Base</span>
             <p className="mt-1.5 font-mono text-sm font-semibold text-white">
-              {displayPriceEth} ETH
+              {isOcean ? '—' : `${plot.price} ETH`}
             </p>
           </div>
         </div>
@@ -325,63 +269,15 @@ export function PlotInspector({
         <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
           <span className="block text-xs text-slate-400">Proprietário</span>
           <p className="mt-1 font-mono text-xs text-slate-200">
-            {plot.ownerAddress
-              ? shortenAddress(plot.ownerAddress)
-              : 'Disponível para aquisição'}
+            {isOcean
+              ? 'Área oceânica não negociável'
+              : plot.ownerAddress
+                ? shortenAddress(plot.ownerAddress)
+                : isLocked
+                  ? `Aguardando Fase ${releasePhase}`
+                  : 'Disponível para aquisição'}
           </p>
         </div>
-
-        {/* Registro On-chain / Seed */}
-        {!isAvailable && (
-          <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-            <span className="block text-xs text-slate-400">
-              Registro Blockchain
-            </span>
-            {plot.txHash ? (
-              <div className="mt-1.5 space-y-1 text-xs">
-                {plot.tokenId && (
-                  <p className="font-mono text-slate-200">
-                    Token ID: #{plot.tokenId}
-                  </p>
-                )}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-slate-300">
-                    {shortenAddress(plot.txHash)}
-                  </span>
-                  {explorerUrl && (
-                    <a
-                      href={explorerUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-sky-400 underline-offset-2 hover:underline"
-                    >
-                      BaseScan ↗
-                    </a>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <span className="mt-1.5 inline-flex items-center rounded-md border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[11px] font-medium text-slate-300">
-                Registro Beta/Seed
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Link durante confirmação */}
-        {pendingTxHash && mintStage === 'confirming_tx' && explorerUrl && (
-          <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 text-xs text-sky-200">
-            Transação enviada:{' '}
-            <a
-              href={explorerUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="font-mono underline"
-            >
-              {shortenAddress(pendingTxHash)} ↗
-            </a>
-          </div>
-        )}
 
         {/* Mensagem de erro */}
         {errorMessage && (
@@ -398,13 +294,11 @@ export function PlotInspector({
       <div className="mt-5 border-t border-slate-800/80 pt-4">
         <button
           type="button"
-          disabled={!isAvailable || isBusy}
-          onClick={handleBuyClick}
+          disabled={!canBuy}
+          onClick={handleClaimBeta}
           className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-            isAvailable && !isBusy
-              ? isWrongNetwork
-                ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                : 'bg-sky-500 text-slate-950 shadow-[0_0_20px_rgba(14,165,233,0.35)] hover:bg-sky-400'
+            canBuy
+              ? 'bg-sky-500 text-slate-950 shadow-[0_0_20px_rgba(14,165,233,0.35)] hover:bg-sky-400'
               : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-400'
           }`}
         >
