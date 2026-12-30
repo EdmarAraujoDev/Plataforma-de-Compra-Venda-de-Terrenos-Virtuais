@@ -25,7 +25,10 @@ const FAUCET_AMOUNT_MICRO = 1_000_000n;
 export async function betaAuthRoutes(app: FastifyInstance): Promise<void> {
   app.post<{
     Body: { displayName?: string; sessionToken?: string };
-  }>('/api/beta-auth/session', async (request, reply) => {
+  }>(
+    '/api/beta-auth/session',
+    { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (request, reply) => {
     const rawName = request.body?.displayName?.trim() ?? '';
     const providedToken = request.body?.sessionToken?.trim();
 
@@ -112,7 +115,10 @@ export async function betaAuthRoutes(app: FastifyInstance): Promise<void> {
     return reply.status(200).send(user);
   });
 
-  app.post('/api/beta-auth/faucet', async (request, reply) => {
+  app.post(
+    '/api/beta-auth/faucet',
+    { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } },
+    async (request, reply) => {
     if (!env.enableClaimBeta) {
       return reply.status(403).send({
         error: 'Faucet Beta desabilitado.',

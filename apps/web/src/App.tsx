@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { cellToLatLng, isPentagon } from 'h3-js';
 import {
   computePlotMetadata,
+  getPhase1MacroCells,
   PLOT_RESOLUTION,
   type LandPlot,
   type MarketplaceListing,
@@ -99,6 +100,7 @@ export default function App() {
   const [flyTarget, setFlyTarget] = useState<CameraFlyTarget | null>(null);
   const [selectedPlot, setSelectedPlot] = useState<LandPlot | null>(null);
   const [isLoadingPlot, setIsLoadingPlot] = useState<boolean>(false);
+  const [isApiOffline, setIsApiOffline] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const flySeqRef = useRef(0);
@@ -114,9 +116,12 @@ export default function App() {
 
   const refreshStats = useCallback(() => {
     fetchPlanetStats()
-      .then((stats) => setPlanetStats(stats))
+      .then((stats) => {
+        setPlanetStats(stats);
+        setIsApiOffline(false);
+      })
       .catch(() => {
-        // Silencioso
+        setIsApiOffline(true);
       });
   }, []);
 
@@ -128,9 +133,10 @@ export default function App() {
           map.set(item.macroCell, item);
         }
         setOverviewMap(map);
+        setIsApiOffline(false);
       })
       .catch(() => {
-        // Silencioso
+        setIsApiOffline(true);
       });
   }, []);
 
@@ -401,6 +407,27 @@ export default function App() {
         onNotify={(msg) => setToastMessage(msg)}
       />
 
+      {/* Banner de API Offline */}
+      {isApiOffline && (
+        <div
+          role="alert"
+          className="fixed left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-amber-500/40 bg-[#0b1120]/95 px-4 py-2 text-xs text-amber-200 shadow-lg"
+        >
+          <span>Sem conexão com a API — verifique o servidor</span>
+          <button
+            type="button"
+            onClick={() => {
+              refreshOverview();
+              refreshStats();
+              refreshListings();
+            }}
+            className="rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-semibold text-[#050816] hover:bg-amber-300"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      )}
+
       {/* Gaveta Meus Terrenos */}
       <MyPlotsDrawer
         isOpen={isMyPlotsOpen}
@@ -408,6 +435,10 @@ export default function App() {
         selectedH3={selectedH3}
         onClose={() => setIsMyPlotsOpen(false)}
         onSelectPlot={(h3Index) => void handleSelectPlot(h3Index, true)}
+        onExplorePhase1={() => {
+          const firstMacro = getPhase1MacroCells()[0];
+          if (firstMacro) triggerFlyTo(firstMacro, 3.4);
+        }}
       />
 
       {/* Gaveta Mercado Secundário */}
@@ -545,7 +576,7 @@ export default function App() {
 
           <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
             <span>{RESOLUTION_LABELS[activeResolution]}</span>
-            {activeResolution > 2 && (
+            {activeResolution >= 4 && (
               <button
                 type="button"
                 onClick={() => triggerFlyTo(null, 5.2)}
@@ -580,6 +611,7 @@ export default function App() {
           setSelectedPlot(null);
         }}
         onGlobalView={() => triggerFlyTo(null, 5.2)}
+        onNotify={(msg) => setToastMessage(msg)}
         onPlotClaimed={handlePlotClaimed}
         onPlotUpdated={handlePlotUpdated}
         onMarketplaceChanged={() => {

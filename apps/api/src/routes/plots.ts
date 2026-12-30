@@ -988,7 +988,10 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{
     Params: { h3Index: string };
-  }>('/api/plots/:h3Index/claim-beta', async (request, reply) => {
+  }>(
+    '/api/plots/:h3Index/claim-beta',
+    { config: { rateLimit: { max: 40, timeWindow: '1 minute' } } },
+    async (request, reply) => {
     if (!env.enableClaimBeta) {
       return reply.status(403).send({
         error: 'Beta claim endpoint is disabled. Use on-chain mint + /sync-mint.',

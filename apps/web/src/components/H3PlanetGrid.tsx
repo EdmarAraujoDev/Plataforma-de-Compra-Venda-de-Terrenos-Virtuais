@@ -438,7 +438,13 @@ export function H3PlanetGrid({
   onFilteredCountChange,
 }: H3PlanetGridProps) {
   const { camera } = useThree();
-  const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
+  const pointerDownPos = useRef<{
+    x: number;
+    y: number;
+    pointerType: string;
+  } | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
+  const hadMultiTouchRef = useRef<boolean>(false);
 
   const [lodSnapshot, setLodSnapshot] = useState<{
     res: 2 | 3 | 4 | 5;
@@ -762,10 +768,28 @@ export function H3PlanetGrid({
   }, []);
 
   const handlePointerDown = (event: ThreeEvent<PointerEvent>) => {
-    pointerDownPos.current = { x: event.clientX, y: event.clientY };
+    activePointersRef.current.add(event.pointerId);
+    if (activePointersRef.current.size > 1) {
+      hadMultiTouchRef.current = true;
+    }
+    pointerDownPos.current = {
+      x: event.clientX,
+      y: event.clientY,
+      pointerType: event.pointerType,
+    };
+  };
+
+  const handlePointerUpOrCancel = (event: ThreeEvent<PointerEvent>) => {
+    activePointersRef.current.delete(event.pointerId);
+    if (activePointersRef.current.size === 0) {
+      setTimeout(() => {
+        hadMultiTouchRef.current = false;
+      }, 0);
+    }
   };
 
   const handlePointerMove = (event: ThreeEvent<PointerEvent>) => {
+    if (activePointersRef.current.size > 1) return;
     event.stopPropagation();
     const faceIndex = event.faceIndex;
     if (faceIndex === undefined || faceIndex === null) return;
@@ -792,10 +816,15 @@ export function H3PlanetGrid({
   const handleClick = (event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
 
+    if (hadMultiTouchRef.current || activePointersRef.current.size > 1) {
+      return;
+    }
+
     if (pointerDownPos.current) {
       const dx = event.clientX - pointerDownPos.current.x;
       const dy = event.clientY - pointerDownPos.current.y;
-      if (Math.hypot(dx, dy) >= 5) {
+      const threshold = pointerDownPos.current.pointerType === 'touch' ? 8 : 5;
+      if (Math.hypot(dx, dy) >= threshold) {
         return;
       }
     }
@@ -825,6 +854,8 @@ export function H3PlanetGrid({
       <mesh
         geometry={builtGrid.fillGeometry}
         onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerUpOrCancel}
+        onPointerCancel={handlePointerUpOrCancel}
         onPointerMove={handlePointerMove}
         onPointerOut={handlePointerOut}
         onClick={handleClick}

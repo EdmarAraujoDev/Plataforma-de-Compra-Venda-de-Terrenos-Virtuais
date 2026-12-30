@@ -24,6 +24,7 @@ export interface PlotInspectorProps {
   isLoading?: boolean;
   onClose: () => void;
   onGlobalView?: () => void;
+  onNotify?: (message: string) => void;
   onPlotClaimed: (updatedPlot: LandPlot) => void;
   onPlotUpdated: (updatedPlot: LandPlot) => void;
   onMarketplaceChanged: () => void;
@@ -74,6 +75,7 @@ export function PlotInspector({
   isLoading = false,
   onClose,
   onGlobalView,
+  onNotify,
   onPlotClaimed,
   onPlotUpdated,
   onMarketplaceChanged,
@@ -183,9 +185,10 @@ export function PlotInspector({
     try {
       await navigator.clipboard.writeText(plot.h3Index);
       setCopied(true);
+      onNotify?.('h3Index copiado!');
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard indisponível
+      onNotify?.('Não foi possível copiar o h3Index.');
     }
   };
 
@@ -277,7 +280,9 @@ export function PlotInspector({
         },
       });
       onMarketplaceChanged();
+      onNotify?.('Anúncio cancelado.');
       setOpenAccordion(null);
+      onNotify?.('Terreno colocado à venda no Mercado!');
     } catch (error) {
       if (error instanceof ApiError) {
         setErrorMessage(error.message);
@@ -302,6 +307,7 @@ export function PlotInspector({
         listing: null,
       });
       onMarketplaceChanged();
+      onNotify?.('Anúncio cancelado.');
     } catch (error) {
       if (error instanceof ApiError) {
         setErrorMessage(error.message);
@@ -322,6 +328,7 @@ export function PlotInspector({
       updateBalance(res.buyerBalance);
       onSecondaryPurchase(res.plot);
       onMarketplaceChanged();
+      onNotify?.('Anúncio cancelado.');
       setIsConfirmingBuy(false);
     } catch (error) {
       if (error instanceof ApiError) {
@@ -370,7 +377,7 @@ export function PlotInspector({
   return (
     <aside
       aria-label="Inspeção de Lote"
-      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[82vh] flex-col rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.92] p-4 shadow-sm md:bottom-auto md:left-auto md:right-4 md:top-1/2 md:w-[310px] md:-translate-y-1/2 md:rounded-xl"
+      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[82vh] flex-col overflow-x-hidden rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.95] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-sm transition-all duration-200 md:bottom-auto md:left-auto md:right-4 md:top-1/2 md:w-[310px] md:-translate-y-1/2 md:rounded-xl md:pb-4"
     >
       {/* 1. Cabeçalho: "Inspeção de Lote" + X */}
       <div className="flex items-center justify-between gap-2">

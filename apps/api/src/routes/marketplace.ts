@@ -113,7 +113,10 @@ export async function marketplaceRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{
     Body: { h3Index?: string; price?: string | number };
-  }>('/api/marketplace/listings', async (request, reply) => {
+  }>(
+    '/api/marketplace/listings',
+    { config: { rateLimit: { max: 40, timeWindow: '1 minute' } } },
+    async (request, reply) => {
     const user = await authenticateBetaUser(request);
     if (!user) {
       return reply.status(401).send({
@@ -275,6 +278,7 @@ export async function marketplaceRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { h3Index: string } }>(
     '/api/marketplace/listings/:h3Index/buy',
+    { config: { rateLimit: { max: 40, timeWindow: '1 minute' } } },
     async (request, reply) => {
       const user = await authenticateBetaUser(request);
       if (!user) {

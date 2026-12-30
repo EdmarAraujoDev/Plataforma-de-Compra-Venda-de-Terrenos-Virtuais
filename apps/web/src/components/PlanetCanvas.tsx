@@ -1,5 +1,7 @@
 import {
+  Component,
   type ComponentRef,
+  type ReactNode,
   useEffect,
   useMemo,
   useRef,
@@ -227,6 +229,15 @@ function PlanetCore({
     [],
   );
 
+  useEffect(() => {
+    return () => {
+      colorMap.dispose();
+      bumpMap?.dispose();
+      specularMap?.dispose();
+      atmosphereMaterial.dispose();
+    };
+  }, [colorMap, bumpMap, specularMap, atmosphereMaterial]);
+
   const showDebugCoords =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('debugCoords') === '1';
@@ -400,6 +411,46 @@ function OrbitalCameraRig({
   );
 }
 
+class WebGLErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#050816] p-6 text-center">
+          <div className="max-w-sm rounded-xl border border-slate-400/20 bg-[#0b1120] p-6 shadow-xl">
+            <h2 className="text-base font-semibold text-white">
+              Falha ao iniciar o globo 3D
+            </h2>
+            <p className="mt-2 text-xs text-slate-400">
+              O contexto gráfico WebGL encontrou um problema neste dispositivo.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="mt-4 min-h-[44px] w-full rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-bold text-[#050816] hover:bg-cyan-300"
+            >
+              Recarregar Planeta
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
 export function PlanetCanvas({
   viewMode,
   filters,
@@ -417,63 +468,120 @@ export function PlanetCanvas({
   onVisibleParentsChange,
   onFilteredCountChange,
 }: PlanetCanvasProps) {
+  const [contextLost, setContextLost] = useState(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+    };
+  }, []);
+
   const isMobile =
     typeof window !== 'undefined' && window.innerWidth < 768;
 
   return (
-    <div className="h-screen w-screen bg-[#050816]">
-      <Canvas
-        camera={{ position: [0, 1.2, 5.2], fov: 45, near: 0.05, far: 100 }}
-        dpr={isMobile ? [1, 1.25] : [1, 1.75]}
-        gl={{ antialias: true }}
+    <WebGLErrorBoundary>
+      <div
+        className="relative h-screen w-screen touch-none bg-[#050816]"
+        style={{ touchAction: 'none' }}
       >
-        <color attach="background" args={['#050816']} />
+        {contextLost && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#050816]/95 p-6 text-center">
+            <div className="max-w-sm rounded-xl border border-slate-400/20 bg-[#0b1120] p-6 shadow-xl">
+              <h2 className="text-base font-semibold text-white">
+                Contexto WebGL perdido
+              </h2>
+              <p className="mt-2 text-xs text-slate-400">
+                A GPU liberou a memória gráfica temporariamente.
+              </p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="mt-4 min-h-[44px] w-full rounded-xl bg-[#22D3EE] px-4 py-2 text-xs font-bold text-[#050816] hover:bg-cyan-300"
+              >
+                Recarregar Planeta
+              </button>
+            </div>
+          </div>
+        )}
 
-        {/* Iluminação solar + preenchimento suave */}
-        <ambientLight intensity={0.65} color="#cbd5e1" />
-        <directionalLight
-          position={[6, 4, 5]}
-          intensity={1.7}
-          color="#f8fafc"
-        />
-        <directionalLight
-          position={[-5, -3, -4]}
-          intensity={0.45}
-          color="#38bdf8"
-        />
+        <Canvas
+          camera={{ position: [0, 1.2, 5.2], fov: 45, near: 0.05, far: 100 }}
+          dpr={isMobile ? [1, 1.25] : [1, 1.5]}
+          gl={{ antialias: true, powerPreference: 'high-performance' }}
+          onCreated={({ gl }) => {
+            const canvas = gl.domElement;
+            const handleLost = (event: Event) => {
+              event.preventDefault();
+              setContextLost(true);
+            };
+            const handleRestored = () => {
+              setContextLost(false);
+            };
+            canvas.addEventListener('webglcontextlost', handleLost, false);
+            canvas.addEventListener(
+              'webglcontextrestored',
+              handleRestored,
+              false,
+            );
+            cleanupRef.current = () => {
+              canvas.removeEventListener('webglcontextlost', handleLost);
+              canvas.removeEventListener(
+                'webglcontextrestored',
+                handleRestored,
+              );
+            };
+          }}
+        >
+          <color attach="background" args={['#050816']} />
 
-        <Stars
-          radius={55}
-          depth={35}
-          count={2200}
-          factor={2.4}
-          saturation={0.2}
-          fade
-          speed={0.35}
-        />
+          {/* Iluminação solar + preenchimento suave */}
+          <ambientLight intensity={0.65} color="#cbd5e1" />
+          <directionalLight
+            position={[6, 4, 5]}
+            intensity={1.7}
+            color="#f8fafc"
+          />
+          <directionalLight
+            position={[-5, -3, -4]}
+            intensity={0.45}
+            color="#38bdf8"
+          />
 
-        <PlanetCore activeResolution={activeResolution} />
-        <H3PlanetGrid
-          radius={2.008}
-          viewMode={viewMode}
-          filters={filters}
-          soldPlots={soldPlots}
-          overviewMap={overviewMap}
-          hoveredH3={hoveredH3}
-          selectedH3={selectedH3}
-          onHoverChange={onHoverChange}
-          onSelectPlot={onSelectPlot}
-          onZoomToCell={onZoomToCell}
-          onResolutionChange={onResolutionChange}
-          onVisibleParentsChange={onVisibleParentsChange}
-          onFilteredCountChange={onFilteredCountChange}
-        />
+          <Stars
+            radius={55}
+            depth={35}
+            count={2200}
+            factor={2.4}
+            saturation={0.2}
+            fade
+            speed={0.35}
+          />
 
-        <OrbitalCameraRig
-          flyTarget={flyTarget}
-          onFocusComplete={onFocusComplete}
-        />
-      </Canvas>
-    </div>
+          <PlanetCore activeResolution={activeResolution} />
+          <H3PlanetGrid
+            radius={2.008}
+            viewMode={viewMode}
+            filters={filters}
+            soldPlots={soldPlots}
+            overviewMap={overviewMap}
+            hoveredH3={hoveredH3}
+            selectedH3={selectedH3}
+            onHoverChange={onHoverChange}
+            onSelectPlot={onSelectPlot}
+            onZoomToCell={onZoomToCell}
+            onResolutionChange={onResolutionChange}
+            onVisibleParentsChange={onVisibleParentsChange}
+            onFilteredCountChange={onFilteredCountChange}
+          />
+
+          <OrbitalCameraRig
+            flyTarget={flyTarget}
+            onFocusComplete={onFocusComplete}
+          />
+        </Canvas>
+      </div>
+    </WebGLErrorBoundary>
   );
 }

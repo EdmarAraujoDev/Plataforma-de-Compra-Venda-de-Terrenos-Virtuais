@@ -6,6 +6,7 @@ export interface MyPlotsDrawerProps {
   selectedH3: string | null;
   onClose: () => void;
   onSelectPlot: (h3Index: string) => void;
+  onExplorePhase1?: () => void;
 }
 
 const BIOME_LABELS: Record<LandBiome, string> = {
@@ -33,6 +34,7 @@ export function MyPlotsDrawer({
   selectedH3,
   onClose,
   onSelectPlot,
+  onExplorePhase1,
 }: MyPlotsDrawerProps) {
   if (!isOpen) return null;
 
@@ -46,7 +48,7 @@ export function MyPlotsDrawer({
   return (
     <aside
       aria-label="Meus Terrenos"
-      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[72vh] flex-col rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.92] p-4 shadow-sm md:bottom-24 md:left-4 md:right-auto md:top-36 md:max-h-none md:w-72 md:rounded-xl"
+      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[72vh] flex-col overflow-x-hidden rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.95] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-sm md:bottom-24 md:left-4 md:right-auto md:top-36 md:max-h-none md:w-72 md:rounded-xl md:pb-4"
     >
       <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
         <div>
@@ -76,8 +78,21 @@ export function MyPlotsDrawer({
       <div className="mt-3 flex-1 space-y-2 overflow-y-auto pr-1">
         {plots.length === 0 ? (
           <div className="rounded-xl border border-slate-800/80 bg-slate-900/50 p-4 text-center text-xs text-slate-400">
-            Você ainda não possui terrenos. Clique em qualquer hexágono
-            disponível da Fase 1 no globo para adquirir o primeiro.
+            <p>Você ainda não possui terrenos.</p>
+            {onExplorePhase1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onExplorePhase1();
+                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    onClose();
+                  }
+                }}
+                className="mt-3 min-h-[40px] w-full rounded-lg bg-[#22D3EE] px-3 py-2 text-xs font-semibold text-[#050816] transition hover:bg-cyan-300"
+              >
+                Explorar Fase 1
+              </button>
+            )}
           </div>
         ) : (
           plots.map((plot) => {

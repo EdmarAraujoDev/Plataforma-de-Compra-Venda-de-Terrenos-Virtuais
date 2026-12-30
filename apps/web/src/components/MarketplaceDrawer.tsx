@@ -65,7 +65,7 @@ export function MarketplaceDrawer({
   return (
     <aside
       aria-label="Mercado Secundário"
-      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[75vh] flex-col rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.92] p-4 shadow-sm md:bottom-24 md:left-4 md:right-auto md:top-36 md:max-h-none md:w-80 md:rounded-xl"
+      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[75vh] flex-col overflow-x-hidden rounded-t-xl border border-slate-400/20 bg-[#0b1120]/[0.95] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-sm md:bottom-24 md:left-4 md:right-auto md:top-36 md:max-h-none md:w-80 md:rounded-xl md:pb-4"
     >
       <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
         <div>
@@ -119,8 +119,7 @@ export function MarketplaceDrawer({
       <div className="mt-3 flex-1 space-y-2 overflow-y-auto pr-1">
         {listings.length === 0 ? (
           <div className="rounded-xl border border-slate-800/80 bg-slate-900/50 p-4 text-center text-xs text-slate-400">
-            Nenhum terreno anunciado no momento. Selecione um terreno seu e
-            clique em "Anunciar no Mercado".
+            Nenhum lote à venda agora.
           </div>
         ) : (
           listings.map((item) => {
