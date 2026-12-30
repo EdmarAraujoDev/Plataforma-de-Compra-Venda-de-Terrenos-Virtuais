@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+.env.*.local
+apps/*/.env
+packages/*/.env
+packages/contracts/cache/
+packages/contracts/artifacts/
+packages/contracts/typechain-types/
+*.log
+.DS_Store
