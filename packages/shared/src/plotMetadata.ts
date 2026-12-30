@@ -1,4 +1,4 @@
-import type { LandBiome, LandRarity, ReleasePhase } from './land';
+import type { LandBiome, LandRarity, ReleasePhase } from './land.js';
 
 export const ACTIVE_RELEASE_PHASE: ReleasePhase = 1;
 

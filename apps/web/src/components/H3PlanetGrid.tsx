@@ -62,10 +62,19 @@ const PALETTE = {
 
 function getCellColor(
   meta: PlotMetadata,
-  isSold: boolean,
+  soldPlot: LandPlot | undefined,
   viewMode: GridViewMode,
+  customColorCache: Map<string, THREE.Color>,
 ): THREE.Color {
-  if (isSold) {
+  if (soldPlot) {
+    if (soldPlot.customColor && /^#[0-9A-Fa-f]{6}$/.test(soldPlot.customColor)) {
+      let cached = customColorCache.get(soldPlot.customColor);
+      if (!cached) {
+        cached = new THREE.Color(soldPlot.customColor);
+        customColorCache.set(soldPlot.customColor, cached);
+      }
+      return cached;
+    }
     return PALETTE.sold;
   }
 
@@ -326,7 +335,7 @@ export function H3PlanetGrid({
       });
       metas.set(h3Index, meta);
 
-      const initialColor = getCellColor(meta, false, 'biomes');
+      const initialColor = getCellColor(meta, undefined, 'biomes', new Map());
       const vertexCount = appendCellGeometry(
         h3Index,
         radius,
@@ -386,10 +395,16 @@ export function H3PlanetGrid({
       'color',
     ) as THREE.BufferAttribute;
     const array = colorAttr.array as Float32Array;
+    const customColorCache = new Map<string, THREE.Color>();
 
     for (const range of cellRanges) {
-      const isSold = soldPlots.has(range.h3Index);
-      const color = getCellColor(range.meta, isSold, viewMode);
+      const soldPlot = soldPlots.get(range.h3Index);
+      const color = getCellColor(
+        range.meta,
+        soldPlot,
+        viewMode,
+        customColorCache,
+      );
 
       for (let v = 0; v < range.vertexCount; v++) {
         const idx = (range.startVertex + v) * 3;

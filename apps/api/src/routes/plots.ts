@@ -14,6 +14,7 @@ import {
   type LandPlot,
   type LandPlotStatus,
   type PlanetStats,
+  type UpdatePlotCustomizationInput,
 } from '@virtual-planet/shared';
 import { env } from '../config/env.js';
 import { pool } from '../db/postgres.js';
@@ -24,6 +25,7 @@ import {
   setCachedPlanetStats,
   setCachedPlots,
 } from '../db/redis.js';
+import { authenticateBetaUser } from '../utils/betaAuth.js';
 import {
   getH3Center,
   getPlotMetadata,
@@ -34,15 +36,20 @@ import {
 interface LandPlotRow {
   h3_index: string;
   owner_address: string | null;
+  owner_name: string | null;
   status: LandPlotStatus;
   price: string;
   tx_hash: string | null;
   token_id: string | null;
   chain_id: number | null;
+  label: string | null;
+  description: string | null;
+  custom_color: string | null;
   updated_at: Date;
 }
 
 const TX_HASH_REGEX = /^0x[a-fA-F0-9]{64}$/;
+const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
 
 const targetChain: Chain = env.chainId === 31337 ? hardhat : baseSepolia;
 
@@ -56,12 +63,16 @@ function mapRowToLandPlot(row: LandPlotRow): LandPlot {
   return {
     h3Index: row.h3_index,
     ownerAddress: row.owner_address,
+    ...(row.owner_name ? { ownerName: row.owner_name } : {}),
     status: row.status,
     price: row.price,
     biome: meta.biome,
     rarity: meta.rarity,
     releasePhase: meta.releasePhase,
     locked: meta.locked,
+    ...(row.label ? { label: row.label } : {}),
+    ...(row.description ? { description: row.description } : {}),
+    ...(row.custom_color ? { customColor: row.custom_color } : {}),
     ...(row.token_id ? { tokenId: row.token_id } : {}),
     ...(row.tx_hash ? { txHash: row.tx_hash } : {}),
     ...(row.chain_id !== null ? { chainId: row.chain_id } : {}),
@@ -69,6 +80,21 @@ function mapRowToLandPlot(row: LandPlotRow): LandPlot {
     updatedAt: row.updated_at.toISOString(),
   };
 }
+
+const PLOT_SELECT_FIELDS = `
+  lp.h3_index,
+  lp.owner_address,
+  u.display_name AS owner_name,
+  lp.status,
+  lp.price,
+  lp.tx_hash,
+  lp.token_id,
+  lp.chain_id,
+  lp.label,
+  lp.description,
+  lp.custom_color,
+  lp.updated_at
+`;
 
 export async function plotsRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/planet/stats', async (_request, reply) => {
@@ -132,9 +158,10 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
     const result = await pool.query<LandPlotRow>(
       `
-      SELECT h3_index, owner_address, status, price, tx_hash, token_id, chain_id, updated_at
-      FROM land_plots
-      ORDER BY updated_at DESC
+      SELECT ${PLOT_SELECT_FIELDS}
+      FROM land_plots lp
+      LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+      ORDER BY lp.updated_at DESC
       `,
     );
 
@@ -143,6 +170,28 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
     reply.header('X-Cache', 'MISS');
     return reply.status(200).send(plots);
+  });
+
+  app.get('/api/my-plots', async (request, reply) => {
+    const user = await authenticateBetaUser(request);
+    if (!user) {
+      return reply.status(401).send({
+        error: 'Autenticação Beta necessária.',
+      });
+    }
+
+    const result = await pool.query<LandPlotRow>(
+      `
+      SELECT ${PLOT_SELECT_FIELDS}
+      FROM land_plots lp
+      LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+      WHERE LOWER(lp.owner_address) = LOWER($1)
+      ORDER BY lp.updated_at DESC
+      `,
+      [user.walletAddress],
+    );
+
+    return reply.status(200).send(result.rows.map(mapRowToLandPlot));
   });
 
   app.get<{ Params: { h3Index: string } }>(
@@ -159,9 +208,10 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
       const result = await pool.query<LandPlotRow>(
         `
-        SELECT h3_index, owner_address, status, price, tx_hash, token_id, chain_id, updated_at
-        FROM land_plots
-        WHERE h3_index = $1
+        SELECT ${PLOT_SELECT_FIELDS}
+        FROM land_plots lp
+        LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+        WHERE lp.h3_index = $1
         `,
         [h3Index],
       );
@@ -209,9 +259,10 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
     const existingResult = await pool.query<LandPlotRow>(
       `
-      SELECT h3_index, owner_address, status, price, tx_hash, token_id, chain_id, updated_at
-      FROM land_plots
-      WHERE h3_index = $1
+      SELECT ${PLOT_SELECT_FIELDS}
+      FROM land_plots lp
+      LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+      WHERE lp.h3_index = $1
       `,
       [h3Index],
     );
@@ -320,7 +371,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       )
       VALUES ($1, $2, 'SOLD', $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), $5, $6, $7, NOW())
       ON CONFLICT (h3_index) DO NOTHING
-      RETURNING h3_index, owner_address, status, price, tx_hash, token_id, chain_id, updated_at
+      RETURNING h3_index, owner_address, NULL::text AS owner_name, status, price, tx_hash, token_id, chain_id, label, description, custom_color, updated_at
       `,
       [
         h3Index,
@@ -336,9 +387,10 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     if (insertResult.rows.length === 0) {
       const retryExisting = await pool.query<LandPlotRow>(
         `
-        SELECT h3_index, owner_address, status, price, tx_hash, token_id, chain_id, updated_at
-        FROM land_plots
-        WHERE h3_index = $1
+        SELECT ${PLOT_SELECT_FIELDS}
+        FROM land_plots lp
+        LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+        WHERE lp.h3_index = $1
         `,
         [h3Index],
       );
@@ -361,7 +413,6 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{
     Params: { h3Index: string };
-    Body: { ownerAddress?: string };
   }>('/api/plots/:h3Index/claim-beta', async (request, reply) => {
     if (!env.enableClaimBeta) {
       return reply.status(403).send({
@@ -369,19 +420,19 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
+    const user = await authenticateBetaUser(request);
+    if (!user) {
+      return reply.status(401).send({
+        error: 'Entre com seu apelido no Beta para adquirir um terreno.',
+      });
+    }
+
     const { h3Index } = request.params;
-    const ownerAddress = request.body?.ownerAddress?.trim();
 
     if (!isValidCell(h3Index)) {
       return reply.status(400).send({
         error: 'Invalid h3Index',
         h3Index,
-      });
-    }
-
-    if (!ownerAddress) {
-      return reply.status(400).send({
-        error: 'ownerAddress is required',
       });
     }
 
@@ -409,9 +460,15 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       INSERT INTO land_plots (h3_index, owner_address, status, price, geom, updated_at)
       VALUES ($1, $2, 'SOLD', $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), NOW())
       ON CONFLICT (h3_index) DO NOTHING
-      RETURNING h3_index, owner_address, status, price, tx_hash, token_id, chain_id, updated_at
+      RETURNING h3_index, owner_address, $5::text AS owner_name, status, price, tx_hash, token_id, chain_id, label, description, custom_color, updated_at
       `,
-      [h3Index, ownerAddress, meta.basePrice, geoJson],
+      [
+        h3Index,
+        user.walletAddress,
+        meta.basePrice,
+        geoJson,
+        user.displayName,
+      ],
     );
 
     if (result.rows.length === 0) {
@@ -424,5 +481,116 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     await invalidatePlotsCache();
 
     return reply.status(201).send(mapRowToLandPlot(result.rows[0]));
+  });
+
+  app.patch<{
+    Params: { h3Index: string };
+    Body: UpdatePlotCustomizationInput;
+  }>('/api/plots/:h3Index', async (request, reply) => {
+    const user = await authenticateBetaUser(request);
+    if (!user) {
+      return reply.status(401).send({
+        error: 'Autenticação Beta necessária.',
+      });
+    }
+
+    const { h3Index } = request.params;
+    if (!isValidCell(h3Index)) {
+      return reply.status(400).send({
+        error: 'Invalid h3Index',
+        h3Index,
+      });
+    }
+
+    const existingResult = await pool.query<LandPlotRow>(
+      `
+      SELECT ${PLOT_SELECT_FIELDS}
+      FROM land_plots lp
+      LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+      WHERE lp.h3_index = $1
+      `,
+      [h3Index],
+    );
+
+    if (existingResult.rows.length === 0) {
+      return reply.status(404).send({
+        error: 'Lote ainda não foi adquirido.',
+        h3Index,
+      });
+    }
+
+    const existing = existingResult.rows[0];
+    if (
+      !existing.owner_address ||
+      existing.owner_address.toLowerCase() !== user.walletAddress.toLowerCase()
+    ) {
+      return reply.status(403).send({
+        error: 'Apenas o proprietário pode personalizar este terreno.',
+        h3Index,
+      });
+    }
+
+    const body = request.body ?? {};
+    let nextLabel = existing.label;
+    let nextDescription = existing.description;
+    let nextCustomColor = existing.custom_color;
+
+    if (body.label !== undefined) {
+      if (body.label === null || body.label.trim() === '') {
+        nextLabel = null;
+      } else {
+        const trimmed = body.label.trim();
+        if (trimmed.length > 40) {
+          return reply.status(400).send({
+            error: 'O nome do terreno deve ter no máximo 40 caracteres.',
+          });
+        }
+        nextLabel = trimmed;
+      }
+    }
+
+    if (body.description !== undefined) {
+      if (body.description === null || body.description.trim() === '') {
+        nextDescription = null;
+      } else {
+        const trimmed = body.description.trim();
+        if (trimmed.length > 240) {
+          return reply.status(400).send({
+            error: 'A descrição deve ter no máximo 240 caracteres.',
+          });
+        }
+        nextDescription = trimmed;
+      }
+    }
+
+    if (body.customColor !== undefined) {
+      if (body.customColor === null || body.customColor.trim() === '') {
+        nextCustomColor = null;
+      } else {
+        const trimmed = body.customColor.trim();
+        if (!HEX_COLOR_REGEX.test(trimmed)) {
+          return reply.status(400).send({
+            error: 'Cor personalizada inválida. Use o formato #RRGGBB.',
+          });
+        }
+        nextCustomColor = trimmed.toLowerCase();
+      }
+    }
+
+    const updateResult = await pool.query<LandPlotRow>(
+      `
+      UPDATE land_plots
+      SET label = $2,
+          description = $3,
+          custom_color = $4,
+          updated_at = NOW()
+      WHERE h3_index = $1
+      RETURNING h3_index, owner_address, $5::text AS owner_name, status, price, tx_hash, token_id, chain_id, label, description, custom_color, updated_at
+      `,
+      [h3Index, nextLabel, nextDescription, nextCustomColor, user.displayName],
+    );
+
+    await invalidatePlotsCache();
+    return reply.status(200).send(mapRowToLandPlot(updateResult.rows[0]));
   });
 }

@@ -1,4 +1,10 @@
-import type { LandPlot, PlanetStats } from '@virtual-planet/shared';
+import type {
+  BetaSessionResponse,
+  BetaUser,
+  LandPlot,
+  PlanetStats,
+  UpdatePlotCustomizationInput,
+} from '@virtual-planet/shared';
 
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || 'http://localhost:3001';
@@ -11,6 +17,51 @@ export class ApiError extends Error {
     super(message);
     this.name = 'ApiError';
   }
+}
+
+async function parseErrorMessage(
+  response: Response,
+  fallback: string,
+): Promise<string> {
+  const body = (await response.json().catch(() => null)) as {
+    error?: string;
+  } | null;
+  return body?.error || fallback;
+}
+
+export async function createBetaSession(
+  displayName: string,
+  sessionToken?: string,
+): Promise<BetaSessionResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/beta-auth/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ displayName, sessionToken }),
+  });
+
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao criar sessão Beta'),
+      response.status,
+    );
+  }
+
+  return (await response.json()) as BetaSessionResponse;
+}
+
+export async function fetchBetaMe(token: string): Promise<BetaUser> {
+  const response = await fetch(`${API_BASE_URL}/api/beta-auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Sessão Beta inválida'),
+      response.status,
+    );
+  }
+
+  return (await response.json()) as BetaUser;
 }
 
 export async function fetchPlanetStats(): Promise<PlanetStats> {
@@ -28,6 +79,19 @@ export async function fetchPlots(): Promise<LandPlot[]> {
   const response = await fetch(`${API_BASE_URL}/api/plots`);
   if (!response.ok) {
     throw new ApiError('Falha ao carregar lotes do servidor', response.status);
+  }
+  return (await response.json()) as LandPlot[];
+}
+
+export async function fetchMyPlots(token: string): Promise<LandPlot[]> {
+  const response = await fetch(`${API_BASE_URL}/api/my-plots`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao carregar seus terrenos'),
+      response.status,
+    );
   }
   return (await response.json()) as LandPlot[];
 }
@@ -61,11 +125,11 @@ export async function syncMintPlot(
   );
 
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      error?: string;
-    } | null;
     throw new ApiError(
-      body?.error || 'Falha ao sincronizar mint com o servidor',
+      await parseErrorMessage(
+        response,
+        'Falha ao sincronizar mint com o servidor',
+      ),
       response.status,
     );
   }
@@ -75,25 +139,51 @@ export async function syncMintPlot(
 
 export async function claimBetaPlot(
   h3Index: string,
-  ownerAddress: string,
+  token: string,
 ): Promise<LandPlot> {
   const response = await fetch(
     `${API_BASE_URL}/api/plots/${encodeURIComponent(h3Index)}/claim-beta`,
     {
       method: 'POST',
       headers: {
-        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ ownerAddress }),
     },
   );
 
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      error?: string;
-    } | null;
     throw new ApiError(
-      body?.error || 'Falha ao reivindicar lote',
+      await parseErrorMessage(response, 'Falha ao reivindicar lote'),
+      response.status,
+    );
+  }
+
+  return (await response.json()) as LandPlot;
+}
+
+export async function updatePlotCustomization(
+  h3Index: string,
+  input: UpdatePlotCustomizationInput,
+  token: string,
+): Promise<LandPlot> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/plots/${encodeURIComponent(h3Index)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(input),
+    },
+  );
+
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(
+        response,
+        'Falha ao atualizar personalização do terreno',
+      ),
       response.status,
     );
   }

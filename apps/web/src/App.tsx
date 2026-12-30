@@ -5,11 +5,15 @@ import {
   type LandPlot,
   type PlanetStats,
 } from '@virtual-planet/shared';
+import { BetaAuthModal } from './components/BetaAuthModal';
+import { BetaProfileButton } from './components/BetaProfileButton';
 import type { GridViewMode } from './components/H3PlanetGrid';
+import { MyPlotsDrawer } from './components/MyPlotsDrawer';
 import { PlanetCanvas } from './components/PlanetCanvas';
 import { PlotInspector } from './components/PlotInspector';
-import { WalletButton } from './components/WalletButton';
+import { useBetaSession } from './contexts/BetaSessionContext';
 import {
+  fetchMyPlots,
   fetchPlanetStats,
   fetchPlotDetails,
   fetchPlots,
@@ -44,14 +48,19 @@ const VIEW_MODES: Array<{ id: GridViewMode; label: string }> = [
 ];
 
 export default function App() {
+  const { token } = useBetaSession();
+
   const [totalPlots, setTotalPlots] = useState<number>(0);
   const [viewMode, setViewMode] = useState<GridViewMode>('biomes');
   const [occupiedPlots, setOccupiedPlots] = useState<Map<string, LandPlot>>(
     () => new Map(),
   );
+  const [myPlots, setMyPlots] = useState<LandPlot[]>([]);
+  const [isMyPlotsOpen, setIsMyPlotsOpen] = useState<boolean>(false);
   const [planetStats, setPlanetStats] = useState<PlanetStats | null>(null);
   const [hoveredH3, setHoveredH3] = useState<string | null>(null);
   const [selectedH3, setSelectedH3] = useState<string | null>(null);
+  const [focusH3Index, setFocusH3Index] = useState<string | null>(null);
   const [selectedPlot, setSelectedPlot] = useState<LandPlot | null>(null);
   const [isLoadingPlot, setIsLoadingPlot] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -92,6 +101,27 @@ export default function App() {
     };
   }, [refreshStats]);
 
+  useEffect(() => {
+    if (!token) {
+      setMyPlots([]);
+      setIsMyPlotsOpen(false);
+      return;
+    }
+
+    let active = true;
+    fetchMyPlots(token)
+      .then((plots) => {
+        if (active) setMyPlots(plots);
+      })
+      .catch(() => {
+        if (active) setMyPlots([]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
   const hoveredPlot = useMemo(() => {
     if (!hoveredH3) return null;
     return occupiedPlots.get(hoveredH3) ?? buildDefaultPlot(hoveredH3);
@@ -102,8 +132,11 @@ export default function App() {
   }, []);
 
   const handleSelectPlot = useCallback(
-    async (h3Index: string) => {
+    async (h3Index: string, shouldFlyTo = false) => {
       setSelectedH3(h3Index);
+      if (shouldFlyTo) {
+        setFocusH3Index(h3Index);
+      }
       setSelectedPlot(occupiedPlots.get(h3Index) ?? buildDefaultPlot(h3Index));
       setIsLoadingPlot(true);
 
@@ -133,6 +166,10 @@ export default function App() {
         next.set(updatedPlot.h3Index, updatedPlot);
         return next;
       });
+      setMyPlots((prev) => [
+        updatedPlot,
+        ...prev.filter((p) => p.h3Index !== updatedPlot.h3Index),
+      ]);
       setSelectedPlot(updatedPlot);
       setToastMessage(
         `Lote ${updatedPlot.h3Index} adquirido com sucesso (Fase 1 — Beta)!`,
@@ -141,6 +178,19 @@ export default function App() {
     },
     [refreshStats],
   );
+
+  const handlePlotUpdated = useCallback((updatedPlot: LandPlot) => {
+    setOccupiedPlots((prev) => {
+      const next = new Map(prev);
+      next.set(updatedPlot.h3Index, updatedPlot);
+      return next;
+    });
+    setMyPlots((prev) =>
+      prev.map((p) => (p.h3Index === updatedPlot.h3Index ? updatedPlot : p)),
+    );
+    setSelectedPlot(updatedPlot);
+    setToastMessage('Personalização salva no planeta!');
+  }, []);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -161,8 +211,10 @@ export default function App() {
         soldPlots={occupiedPlots}
         hoveredH3={hoveredH3}
         selectedH3={selectedH3}
+        focusH3Index={focusH3Index}
+        onFocusComplete={() => setFocusH3Index(null)}
         onHoverChange={setHoveredH3}
-        onSelectPlot={handleSelectPlot}
+        onSelectPlot={(h3Index) => void handleSelectPlot(h3Index, false)}
         onGridReady={handleGridReady}
       />
 
@@ -247,11 +299,24 @@ export default function App() {
         })}
       </nav>
 
-      {/* HUD Superior Direito (Carteira Web3) */}
-      <WalletButton />
+      {/* HUD Superior Direito (Perfil Beta) */}
+      <BetaProfileButton
+        myPlotsCount={myPlots.length}
+        isMyPlotsOpen={isMyPlotsOpen}
+        onToggleMyPlots={() => setIsMyPlotsOpen((prev) => !prev)}
+      />
+
+      {/* Gaveta Meus Terrenos */}
+      <MyPlotsDrawer
+        isOpen={isMyPlotsOpen}
+        plots={myPlots}
+        selectedH3={selectedH3}
+        onClose={() => setIsMyPlotsOpen(false)}
+        onSelectPlot={(h3Index) => void handleSelectPlot(h3Index, true)}
+      />
 
       {/* HUD Inferior Esquerdo (Feedback de Hover em tempo real) */}
-      {hoveredPlot && (
+      {hoveredPlot && !isMyPlotsOpen && (
         <div className="pointer-events-none fixed bottom-5 left-5 z-10 hidden items-center gap-3 rounded-xl border border-slate-800/90 bg-slate-950/80 px-3.5 py-2 text-xs shadow-lg backdrop-blur-md sm:flex">
           <span className="text-slate-400">Lote:</span>
           <span className="font-mono text-sky-300">{hoveredPlot.h3Index}</span>
@@ -280,7 +345,7 @@ export default function App() {
             {isHoveredOcean
               ? 'Oceano'
               : hoveredPlot.status === 'SOLD'
-                ? 'Ocupado'
+                ? hoveredPlot.label || 'Ocupado'
                 : hoveredPlot.locked
                   ? `Fase ${hoveredPlot.releasePhase} (Bloqueada)`
                   : 'Disponível'}
@@ -297,7 +362,11 @@ export default function App() {
           setSelectedPlot(null);
         }}
         onPlotClaimed={handlePlotClaimed}
+        onPlotUpdated={handlePlotUpdated}
       />
+
+      {/* Modal de Sessão Beta */}
+      <BetaAuthModal />
 
       {/* Toast / Aviso */}
       {toastMessage && (

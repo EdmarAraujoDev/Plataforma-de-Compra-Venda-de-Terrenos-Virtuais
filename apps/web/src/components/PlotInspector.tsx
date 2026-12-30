@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { cellToLatLng, isPentagon } from 'h3-js';
 import type {
   LandBiome,
@@ -6,15 +6,19 @@ import type {
   LandRarity,
   ReleasePhase,
 } from '@virtual-planet/shared';
-import { ApiError, claimBetaPlot } from '../services/plotsApi';
-
-const BETA_TEST_OWNER_ADDRESS = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
+import { useBetaSession } from '../contexts/BetaSessionContext';
+import {
+  ApiError,
+  claimBetaPlot,
+  updatePlotCustomization,
+} from '../services/plotsApi';
 
 export interface PlotInspectorProps {
   plot: LandPlot | null;
   isLoading?: boolean;
   onClose: () => void;
   onPlotClaimed: (updatedPlot: LandPlot) => void;
+  onPlotUpdated: (updatedPlot: LandPlot) => void;
 }
 
 const BIOME_LABELS: Record<LandBiome, string> = {
@@ -40,6 +44,17 @@ const RARITY_STYLES: Record<LandRarity, { label: string; className: string }> = 
   },
 };
 
+const COLOR_PALETTE = [
+  '#c084fc',
+  '#38bdf8',
+  '#10b981',
+  '#f59e0b',
+  '#f43f5e',
+  '#22d3ee',
+  '#a3e635',
+  '#fb7185',
+];
+
 function shortenAddress(address: string): string {
   if (address.length <= 12) return address;
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
@@ -50,16 +65,29 @@ export function PlotInspector({
   isLoading = false,
   onClose,
   onPlotClaimed,
+  onPlotUpdated,
 }: PlotInspectorProps) {
+  const { user, token, openAuthModal } = useBetaSession();
+
   const [copied, setCopied] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [labelInput, setLabelInput] = useState('');
+  const [descriptionInput, setDescriptionInput] = useState('');
+  const [colorInput, setColorInput] = useState<string | null>(null);
+  const [isSavingCustomization, setIsSavingCustomization] = useState(false);
 
   useEffect(() => {
     setCopied(false);
     setIsClaiming(false);
     setErrorMessage(null);
-  }, [plot?.h3Index]);
+    setIsEditing(false);
+    setLabelInput(plot?.label ?? '');
+    setDescriptionInput(plot?.description ?? '');
+    setColorInput(plot?.customColor ?? null);
+  }, [plot?.h3Index, plot?.label, plot?.description, plot?.customColor]);
 
   useEffect(() => {
     if (!plot) return;
@@ -83,6 +111,11 @@ export function PlotInspector({
   const releasePhase: ReleasePhase = plot.releasePhase ?? 1;
   const isOcean = biome === 'OCEAN';
   const isLocked = Boolean(plot.locked) || isOcean || releasePhase > 1;
+  const isOwner = Boolean(
+    user &&
+      plot.ownerAddress &&
+      plot.ownerAddress.toLowerCase() === user.walletAddress.toLowerCase(),
+  );
   const [lat, lng] = cellToLatLng(plot.h3Index);
   const pentagon = isPentagon(plot.h3Index);
 
@@ -96,17 +129,12 @@ export function PlotInspector({
     }
   };
 
-  const handleClaimBeta = async () => {
-    if (!isAvailable || isLocked || isClaiming) return;
-
+  const executeClaim = async (authToken: string) => {
     setErrorMessage(null);
     setIsClaiming(true);
 
     try {
-      const claimedPlot = await claimBetaPlot(
-        plot.h3Index,
-        BETA_TEST_OWNER_ADDRESS,
-      );
+      const claimedPlot = await claimBetaPlot(plot.h3Index, authToken);
       onPlotClaimed(claimedPlot);
     } catch (error) {
       if (error instanceof ApiError) {
@@ -116,6 +144,49 @@ export function PlotInspector({
       }
     } finally {
       setIsClaiming(false);
+    }
+  };
+
+  const handleBuyClick = () => {
+    if (!isAvailable || isLocked || isClaiming) return;
+
+    if (!token) {
+      openAuthModal((createdSession) => {
+        void executeClaim(createdSession.token);
+      });
+      return;
+    }
+
+    void executeClaim(token);
+  };
+
+  const handleSaveCustomization = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!token || !isOwner || isSavingCustomization) return;
+
+    setErrorMessage(null);
+    setIsSavingCustomization(true);
+
+    try {
+      const updated = await updatePlotCustomization(
+        plot.h3Index,
+        {
+          label: labelInput.trim() || null,
+          description: descriptionInput.trim() || null,
+          customColor: colorInput,
+        },
+        token,
+      );
+      onPlotUpdated(updated);
+      setIsEditing(false);
+    } catch (error) {
+      if (error instanceof ApiError) {
+        setErrorMessage(error.message);
+      } else {
+        setErrorMessage('Falha ao salvar personalização do terreno.');
+      }
+    } finally {
+      setIsSavingCustomization(false);
     }
   };
 
@@ -134,17 +205,24 @@ export function PlotInspector({
   return (
     <aside
       aria-label="Inspetor de Lote"
-      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[82vh] flex-col rounded-t-2xl border border-sky-500/25 bg-slate-950/85 p-5 shadow-2xl backdrop-blur-xl transition-all duration-200 md:bottom-auto md:left-auto md:right-5 md:top-16 md:w-96 md:rounded-2xl"
+      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[82vh] flex-col rounded-t-2xl border border-sky-500/25 bg-slate-950/88 p-5 shadow-2xl backdrop-blur-xl transition-all duration-200 md:bottom-auto md:left-auto md:right-5 md:top-16 md:w-96 md:rounded-2xl"
     >
       <div className="flex items-start justify-between gap-3 border-b border-slate-800/80 pb-4">
-        <div>
-          <span className="text-[11px] font-medium uppercase tracking-wider text-sky-400">
-            {pentagon
-              ? 'Setor Geodésico • Pentágono'
-              : 'Setor Geodésico • Hexágono'}
-          </span>
-          <h2 className="mt-1 text-base font-semibold text-white">
-            Inspeção de Lote
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-sky-400">
+              {pentagon
+                ? 'Setor Geodésico • Pentágono'
+                : 'Setor Geodésico • Hexágono'}
+            </span>
+            {isOwner && (
+              <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                Seu terreno
+              </span>
+            )}
+          </div>
+          <h2 className="mt-1 truncate text-base font-semibold text-white">
+            {plot.label || 'Inspeção de Lote'}
           </h2>
         </div>
 
@@ -192,6 +270,16 @@ export function PlotInspector({
               : `Fase ${releasePhase} • Bloqueada`}
           </span>
         </div>
+
+        {/* Descrição personalizada (se houver) */}
+        {plot.description && !isEditing && (
+          <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
+            <span className="block text-xs text-slate-400">Descrição</span>
+            <p className="mt-1 text-xs leading-relaxed text-slate-200">
+              {plot.description}
+            </p>
+          </div>
+        )}
 
         {/* ID do Lote */}
         <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
@@ -268,16 +356,128 @@ export function PlotInspector({
         {/* Proprietário */}
         <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
           <span className="block text-xs text-slate-400">Proprietário</span>
-          <p className="mt-1 font-mono text-xs text-slate-200">
-            {isOcean
-              ? 'Área oceânica não negociável'
-              : plot.ownerAddress
-                ? shortenAddress(plot.ownerAddress)
-                : isLocked
-                  ? `Aguardando Fase ${releasePhase}`
-                  : 'Disponível para aquisição'}
-          </p>
+          {isOcean ? (
+            <p className="mt-1 text-xs text-slate-300">
+              Área oceânica não negociável
+            </p>
+          ) : plot.ownerAddress ? (
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-white">
+                {plot.ownerName || 'Explorador Beta'}
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                {shortenAddress(plot.ownerAddress)}
+              </span>
+            </div>
+          ) : (
+            <p className="mt-1 text-xs text-slate-300">
+              {isLocked
+                ? `Aguardando Fase ${releasePhase}`
+                : 'Disponível para aquisição'}
+            </p>
+          )}
         </div>
+
+        {/* Formulário de Personalização (apenas para o dono) */}
+        {isOwner && (
+          <div className="rounded-xl border border-sky-500/25 bg-slate-900/75 p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-sky-300">
+                Personalização do Terreno
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsEditing((prev) => !prev)}
+                className="rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-sky-500/40"
+              >
+                {isEditing ? 'Cancelar' : 'Personalizar'}
+              </button>
+            </div>
+
+            {isEditing && (
+              <form
+                onSubmit={handleSaveCustomization}
+                className="mt-3 space-y-3"
+              >
+                <div>
+                  <label className="block text-[11px] text-slate-400">
+                    Nome do terreno (máx. 40)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={40}
+                    value={labelInput}
+                    onChange={(e) => setLabelInput(e.target.value)}
+                    placeholder="ex.: Cidadela Atlântica"
+                    className="mt-1 w-full rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-500/60"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] text-slate-400">
+                    Descrição curta (máx. 240)
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={240}
+                    value={descriptionInput}
+                    onChange={(e) => setDescriptionInput(e.target.value)}
+                    placeholder="Descreva seu projeto ou ponto de interesse..."
+                    className="mt-1 w-full resize-none rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 text-xs text-white outline-none focus:border-sky-500/60"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-slate-400">
+                      Cor no globo
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setColorInput(null)}
+                      className="text-[11px] text-slate-400 underline hover:text-slate-200"
+                    >
+                      Resetar cor
+                    </button>
+                  </div>
+
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    {COLOR_PALETTE.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => setColorInput(hex)}
+                        aria-label={`Cor ${hex}`}
+                        className={`h-5 w-5 rounded-full border transition ${
+                          colorInput?.toLowerCase() === hex.toLowerCase()
+                            ? 'scale-110 border-white ring-2 ring-sky-400/60'
+                            : 'border-white/20 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
+
+                    <input
+                      type="color"
+                      aria-label="Seletor de cor livre"
+                      value={colorInput ?? '#c084fc'}
+                      onChange={(e) => setColorInput(e.target.value)}
+                      className="h-6 w-7 cursor-pointer rounded border border-slate-700 bg-transparent p-0"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSavingCustomization}
+                  className="w-full rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                >
+                  {isSavingCustomization ? 'Salvando...' : 'Salvar alterações'}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
 
         {/* Mensagem de erro */}
         {errorMessage && (
@@ -295,7 +495,7 @@ export function PlotInspector({
         <button
           type="button"
           disabled={!canBuy}
-          onClick={handleClaimBeta}
+          onClick={handleBuyClick}
           className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
             canBuy
               ? 'bg-sky-500 text-slate-950 shadow-[0_0_20px_rgba(14,165,233,0.35)] hover:bg-sky-400'

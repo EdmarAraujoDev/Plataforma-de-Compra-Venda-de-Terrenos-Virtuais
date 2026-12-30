@@ -16,12 +16,16 @@ export type ReleasePhase = 1 | 2 | 3;
 export interface LandPlot {
   h3Index: string;
   ownerAddress: string | null;
+  ownerName?: string;
   status: LandPlotStatus;
   price: string;
   biome?: LandBiome;
   rarity?: LandRarity;
   releasePhase?: ReleasePhase;
   locked?: boolean;
+  label?: string;
+  description?: string;
+  customColor?: string;
   tokenId?: string;
   txHash?: string;
   chainId?: number;
@@ -30,6 +34,12 @@ export interface LandPlot {
     lng: number;
   };
   updatedAt?: string;
+}
+
+export interface UpdatePlotCustomizationInput {
+  label?: string | null;
+  description?: string | null;
+  customColor?: string | null;
 }
 
 export interface PlanetStats {
