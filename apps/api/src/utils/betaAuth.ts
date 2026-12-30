@@ -7,6 +7,7 @@ interface BetaUserRow {
   handle: string;
   display_name: string;
   wallet_address: string;
+  balance: string;
 }
 
 export function normalizeHandle(displayName: string): string {
@@ -35,7 +36,7 @@ export async function authenticateBetaUser(
 
   const result = await pool.query<BetaUserRow>(
     `
-    SELECT id, handle, display_name, wallet_address
+    SELECT id, handle, display_name, wallet_address, balance::text AS balance
     FROM beta_users
     WHERE session_token = $1
     LIMIT 1
@@ -51,5 +52,6 @@ export async function authenticateBetaUser(
     handle: row.handle,
     displayName: row.display_name,
     walletAddress: row.wallet_address,
+    balance: row.balance,
   };
 }

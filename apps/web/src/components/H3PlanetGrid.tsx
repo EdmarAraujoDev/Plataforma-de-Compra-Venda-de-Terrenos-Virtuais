@@ -15,7 +15,7 @@ import {
 } from '@virtual-planet/shared';
 import { latLngToVector3 } from '../utils/geo';
 
-export type GridViewMode = 'biomes' | 'phases' | 'rarity';
+export type GridViewMode = 'biomes' | 'phases' | 'rarity' | 'market';
 
 export interface H3PlanetGridProps {
   radius?: number;
@@ -58,6 +58,8 @@ const PALETTE = {
   rare: new THREE.Color('#22d3ee'),
   epic: new THREE.Color('#f59e0b'),
   sold: new THREE.Color('#c084fc'),
+  marketListed: new THREE.Color('#22c55e'),
+  marketSoldMuted: new THREE.Color('#6b21a8'),
 };
 
 function getCellColor(
@@ -66,6 +68,14 @@ function getCellColor(
   viewMode: GridViewMode,
   customColorCache: Map<string, THREE.Color>,
 ): THREE.Color {
+  if (viewMode === 'market') {
+    if (meta.biome === 'OCEAN') return PALETTE.ocean;
+    if (soldPlot?.listing) return PALETTE.marketListed;
+    if (soldPlot) return PALETTE.marketSoldMuted;
+    if (meta.locked) return PALETTE.lockedPhase3;
+    return PALETTE.lockedPhase2;
+  }
+
   if (soldPlot) {
     if (soldPlot.customColor && /^#[0-9A-Fa-f]{6}$/.test(soldPlot.customColor)) {
       let cached = customColorCache.get(soldPlot.customColor);

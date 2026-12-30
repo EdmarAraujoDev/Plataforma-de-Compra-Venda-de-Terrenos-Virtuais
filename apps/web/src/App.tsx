@@ -3,20 +3,24 @@ import { cellToLatLng, isPentagon } from 'h3-js';
 import {
   computePlotMetadata,
   type LandPlot,
+  type MarketplaceListing,
   type PlanetStats,
 } from '@virtual-planet/shared';
 import { BetaAuthModal } from './components/BetaAuthModal';
 import { BetaProfileButton } from './components/BetaProfileButton';
 import type { GridViewMode } from './components/H3PlanetGrid';
+import { MarketplaceDrawer } from './components/MarketplaceDrawer';
 import { MyPlotsDrawer } from './components/MyPlotsDrawer';
 import { PlanetCanvas } from './components/PlanetCanvas';
 import { PlotInspector } from './components/PlotInspector';
 import { useBetaSession } from './contexts/BetaSessionContext';
 import {
+  fetchMarketplaceListings,
   fetchMyPlots,
   fetchPlanetStats,
   fetchPlotDetails,
   fetchPlots,
+  type MarketplaceSort,
 } from './services/plotsApi';
 
 function buildDefaultPlot(h3Index: string): LandPlot {
@@ -37,6 +41,7 @@ function buildDefaultPlot(h3Index: string): LandPlot {
     rarity: meta.rarity,
     releasePhase: meta.releasePhase,
     locked: meta.locked,
+    listing: null,
     center: { lat, lng },
   };
 }
@@ -45,6 +50,7 @@ const VIEW_MODES: Array<{ id: GridViewMode; label: string }> = [
   { id: 'biomes', label: 'Biomas' },
   { id: 'phases', label: 'Fases' },
   { id: 'rarity', label: 'Raridade' },
+  { id: 'market', label: 'Mercado' },
 ];
 
 export default function App() {
@@ -56,7 +62,11 @@ export default function App() {
     () => new Map(),
   );
   const [myPlots, setMyPlots] = useState<LandPlot[]>([]);
+  const [listings, setListings] = useState<MarketplaceListing[]>([]);
+  const [marketplaceSort, setMarketplaceSort] =
+    useState<MarketplaceSort>('recent');
   const [isMyPlotsOpen, setIsMyPlotsOpen] = useState<boolean>(false);
+  const [isMarketplaceOpen, setIsMarketplaceOpen] = useState<boolean>(false);
   const [planetStats, setPlanetStats] = useState<PlanetStats | null>(null);
   const [hoveredH3, setHoveredH3] = useState<string | null>(null);
   const [selectedH3, setSelectedH3] = useState<string | null>(null);
@@ -72,6 +82,27 @@ export default function App() {
         // Ignora erro silenciosamente caso API esteja offline
       });
   }, []);
+
+  const refreshListings = useCallback(
+    (sortOverride?: MarketplaceSort) => {
+      fetchMarketplaceListings(sortOverride ?? marketplaceSort)
+        .then((items) => setListings(items))
+        .catch(() => {
+          // Ignora erro silenciosamente
+        });
+    },
+    [marketplaceSort],
+  );
+
+  const refreshMyPlots = useCallback(() => {
+    if (!token) {
+      setMyPlots([]);
+      return;
+    }
+    fetchMyPlots(token)
+      .then((plots) => setMyPlots(plots))
+      .catch(() => setMyPlots([]));
+  }, [token]);
 
   useEffect(() => {
     let active = true;
@@ -102,25 +133,17 @@ export default function App() {
   }, [refreshStats]);
 
   useEffect(() => {
+    refreshListings(marketplaceSort);
+  }, [marketplaceSort, refreshListings]);
+
+  useEffect(() => {
     if (!token) {
       setMyPlots([]);
       setIsMyPlotsOpen(false);
       return;
     }
-
-    let active = true;
-    fetchMyPlots(token)
-      .then((plots) => {
-        if (active) setMyPlots(plots);
-      })
-      .catch(() => {
-        if (active) setMyPlots([]);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [token]);
+    refreshMyPlots();
+  }, [token, refreshMyPlots]);
 
   const hoveredPlot = useMemo(() => {
     if (!hoveredH3) return null;
@@ -189,8 +212,25 @@ export default function App() {
       prev.map((p) => (p.h3Index === updatedPlot.h3Index ? updatedPlot : p)),
     );
     setSelectedPlot(updatedPlot);
-    setToastMessage('Personalização salva no planeta!');
+    setToastMessage('Terreno atualizado com sucesso!');
   }, []);
+
+  const handleSecondaryPurchase = useCallback(
+    (updatedPlot: LandPlot) => {
+      setOccupiedPlots((prev) => {
+        const next = new Map(prev);
+        next.set(updatedPlot.h3Index, updatedPlot);
+        return next;
+      });
+      setSelectedPlot(updatedPlot);
+      setToastMessage(
+        `Compra secundária concluída! Lote ${updatedPlot.h3Index} agora é seu.`,
+      );
+      refreshMyPlots();
+      refreshListings();
+    },
+    [refreshMyPlots, refreshListings],
+  );
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -278,7 +318,7 @@ export default function App() {
       {/* Camadas rápidas no HUD (Centro Superior) */}
       <nav
         aria-label="Camadas do planeta"
-        className="fixed left-1/2 top-5 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-xl border border-slate-800/90 bg-slate-950/80 p-1 shadow-lg backdrop-blur-md md:flex"
+        className="fixed left-1/2 top-5 z-10 hidden -translate-x-1/2 items-center gap-1 rounded-xl border border-slate-800/90 bg-slate-950/80 p-1 shadow-lg backdrop-blur-md lg:flex"
       >
         {VIEW_MODES.map((mode) => {
           const active = viewMode === mode.id;
@@ -289,7 +329,9 @@ export default function App() {
               onClick={() => setViewMode(mode.id)}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                 active
-                  ? 'bg-sky-500/20 text-sky-300 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)]'
+                  ? mode.id === 'market'
+                    ? 'bg-emerald-500/20 text-emerald-300 shadow-[inset_0_0_0_1px_rgba(34,197,94,0.4)]'
+                    : 'bg-sky-500/20 text-sky-300 shadow-[inset_0_0_0_1px_rgba(56,189,248,0.35)]'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -299,11 +341,21 @@ export default function App() {
         })}
       </nav>
 
-      {/* HUD Superior Direito (Perfil Beta) */}
+      {/* HUD Superior Direito (Perfil Beta + Mercado + Saldo) */}
       <BetaProfileButton
         myPlotsCount={myPlots.length}
+        listingsCount={listings.length}
         isMyPlotsOpen={isMyPlotsOpen}
-        onToggleMyPlots={() => setIsMyPlotsOpen((prev) => !prev)}
+        isMarketplaceOpen={isMarketplaceOpen}
+        onToggleMyPlots={() => {
+          setIsMyPlotsOpen((prev) => !prev);
+          setIsMarketplaceOpen(false);
+        }}
+        onToggleMarketplace={() => {
+          setIsMarketplaceOpen((prev) => !prev);
+          setIsMyPlotsOpen(false);
+        }}
+        onNotify={(msg) => setToastMessage(msg)}
       />
 
       {/* Gaveta Meus Terrenos */}
@@ -315,8 +367,19 @@ export default function App() {
         onSelectPlot={(h3Index) => void handleSelectPlot(h3Index, true)}
       />
 
+      {/* Gaveta Mercado Secundário */}
+      <MarketplaceDrawer
+        isOpen={isMarketplaceOpen}
+        listings={listings}
+        sort={marketplaceSort}
+        selectedH3={selectedH3}
+        onSortChange={setMarketplaceSort}
+        onClose={() => setIsMarketplaceOpen(false)}
+        onSelectListing={(h3Index) => void handleSelectPlot(h3Index, true)}
+      />
+
       {/* HUD Inferior Esquerdo (Feedback de Hover em tempo real) */}
-      {hoveredPlot && !isMyPlotsOpen && (
+      {hoveredPlot && !isMyPlotsOpen && !isMarketplaceOpen && (
         <div className="pointer-events-none fixed bottom-5 left-5 z-10 hidden items-center gap-3 rounded-xl border border-slate-800/90 bg-slate-950/80 px-3.5 py-2 text-xs shadow-lg backdrop-blur-md sm:flex">
           <span className="text-slate-400">Lote:</span>
           <span className="font-mono text-sky-300">{hoveredPlot.h3Index}</span>
@@ -324,18 +387,20 @@ export default function App() {
             className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${
               isHoveredOcean
                 ? 'bg-blue-500/15 text-blue-300'
-                : isHoveredAvailable
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : hoveredPlot.status === 'SOLD'
-                    ? 'bg-purple-500/15 text-purple-300'
-                    : 'bg-slate-700/40 text-slate-300'
+                : hoveredPlot.listing
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : isHoveredAvailable
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : hoveredPlot.status === 'SOLD'
+                      ? 'bg-purple-500/15 text-purple-300'
+                      : 'bg-slate-700/40 text-slate-300'
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 isHoveredOcean
                   ? 'bg-blue-400'
-                  : isHoveredAvailable
+                  : hoveredPlot.listing || isHoveredAvailable
                     ? 'bg-emerald-400'
                     : hoveredPlot.status === 'SOLD'
                       ? 'bg-purple-400'
@@ -344,11 +409,13 @@ export default function App() {
             />
             {isHoveredOcean
               ? 'Oceano'
-              : hoveredPlot.status === 'SOLD'
-                ? hoveredPlot.label || 'Ocupado'
-                : hoveredPlot.locked
-                  ? `Fase ${hoveredPlot.releasePhase} (Bloqueada)`
-                  : 'Disponível'}
+              : hoveredPlot.listing
+                ? `À venda (${Number(hoveredPlot.listing.price).toFixed(2)} ETH)`
+                : hoveredPlot.status === 'SOLD'
+                  ? hoveredPlot.label || 'Ocupado'
+                  : hoveredPlot.locked
+                    ? `Fase ${hoveredPlot.releasePhase} (Bloqueada)`
+                    : 'Disponível'}
           </span>
         </div>
       )}
@@ -363,6 +430,8 @@ export default function App() {
         }}
         onPlotClaimed={handlePlotClaimed}
         onPlotUpdated={handlePlotUpdated}
+        onMarketplaceChanged={() => refreshListings()}
+        onSecondaryPurchase={handleSecondaryPurchase}
       />
 
       {/* Modal de Sessão Beta */}

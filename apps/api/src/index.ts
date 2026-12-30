@@ -4,13 +4,15 @@ import { env } from './config/env.js';
 import { initDatabase, pool } from './db/postgres.js';
 import { redis } from './db/redis.js';
 import { betaAuthRoutes } from './routes/betaAuth.js';
+import { marketplaceRoutes } from './routes/marketplace.js';
 import { plotsRoutes } from './routes/plots.js';
 
 const app = Fastify({ logger: true });
 
 await app.register(cors, {
   origin: [env.corsOrigin, 'http://127.0.0.1:5173'],
-  methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
 });
 
 app.addHook('onClose', async () => {
@@ -39,10 +41,13 @@ app.get('/health', async (_request, reply) => {
 
 await app.register(betaAuthRoutes);
 await app.register(plotsRoutes);
+await app.register(marketplaceRoutes);
 
 try {
   await initDatabase();
-  app.log.info('PostGIS extension, land_plots and beta_users tables ready');
+  app.log.info(
+    'PostGIS, land_plots, beta_users, plot_listings and plot_transactions ready',
+  );
 } catch (error) {
   app.log.error(error, 'Failed to initialize PostgreSQL/PostGIS schema');
   process.exit(1);

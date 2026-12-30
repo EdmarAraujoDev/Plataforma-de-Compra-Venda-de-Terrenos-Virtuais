@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import {
   ACTIVE_RELEASE_PHASE,
   getPlanetLandAddress,
+  PLATFORM_FEE_BPS,
   type ReleasePhase,
 } from '@virtual-planet/shared';
 
@@ -32,4 +33,8 @@ export const env = {
     getPlanetLandAddress(chainId)) as `0x${string}`,
   activeReleasePhase,
   enableClaimBeta: process.env.ENABLE_CLAIM_BETA !== 'false',
+  platformFeeBps:
+    Number(process.env.PLATFORM_FEE_BPS) >= 0
+      ? Number(process.env.PLATFORM_FEE_BPS)
+      : PLATFORM_FEE_BPS,
 };

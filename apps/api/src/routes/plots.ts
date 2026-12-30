@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { isValidCell } from 'h3-js';
 import {
@@ -14,6 +15,8 @@ import {
   type LandPlot,
   type LandPlotStatus,
   type PlanetStats,
+  type PlotTransaction,
+  type PlotTransactionType,
   type UpdatePlotCustomizationInput,
 } from '@virtual-planet/shared';
 import { env } from '../config/env.js';
@@ -26,6 +29,7 @@ import {
   setCachedPlots,
 } from '../db/redis.js';
 import { authenticateBetaUser } from '../utils/betaAuth.js';
+import { formatMicroUnits, parseMicroUnits } from '../utils/currency.js';
 import {
   getH3Center,
   getPlotMetadata,
@@ -33,7 +37,7 @@ import {
   h3ToGeoJsonPolygon,
 } from '../utils/h3.js';
 
-interface LandPlotRow {
+export interface LandPlotRow {
   h3_index: string;
   owner_address: string | null;
   owner_name: string | null;
@@ -46,6 +50,25 @@ interface LandPlotRow {
   description: string | null;
   custom_color: string | null;
   updated_at: Date;
+  listing_id: string | null;
+  listing_price: string | null;
+  listing_seller_address: string | null;
+  listing_seller_name: string | null;
+  listing_created_at: Date | null;
+}
+
+interface PlotTransactionRow {
+  id: string;
+  h3_index: string;
+  type: PlotTransactionType;
+  seller_address: string | null;
+  seller_name: string | null;
+  buyer_address: string;
+  buyer_name: string | null;
+  gross_price: string;
+  platform_fee: string;
+  net_to_seller: string;
+  created_at: Date;
 }
 
 const TX_HASH_REGEX = /^0x[a-fA-F0-9]{64}$/;
@@ -58,7 +81,7 @@ const publicClient = createPublicClient({
   transport: http(env.rpcUrl),
 });
 
-function mapRowToLandPlot(row: LandPlotRow): LandPlot {
+export function mapRowToLandPlot(row: LandPlotRow): LandPlot {
   const meta = getPlotMetadata(row.h3_index, env.activeReleasePhase);
   return {
     h3Index: row.h3_index,
@@ -73,6 +96,20 @@ function mapRowToLandPlot(row: LandPlotRow): LandPlot {
     ...(row.label ? { label: row.label } : {}),
     ...(row.description ? { description: row.description } : {}),
     ...(row.custom_color ? { customColor: row.custom_color } : {}),
+    listing:
+      row.listing_id && row.listing_price && row.listing_seller_address
+        ? {
+            id: row.listing_id,
+            price: row.listing_price,
+            sellerAddress: row.listing_seller_address,
+            ...(row.listing_seller_name
+              ? { sellerName: row.listing_seller_name }
+              : {}),
+            createdAt: (
+              row.listing_created_at ?? row.updated_at
+            ).toISOString(),
+          }
+        : null,
     ...(row.token_id ? { tokenId: row.token_id } : {}),
     ...(row.tx_hash ? { txHash: row.tx_hash } : {}),
     ...(row.chain_id !== null ? { chainId: row.chain_id } : {}),
@@ -81,7 +118,7 @@ function mapRowToLandPlot(row: LandPlotRow): LandPlot {
   };
 }
 
-const PLOT_SELECT_FIELDS = `
+export const PLOT_SELECT_FIELDS = `
   lp.h3_index,
   lp.owner_address,
   u.display_name AS owner_name,
@@ -93,7 +130,19 @@ const PLOT_SELECT_FIELDS = `
   lp.label,
   lp.description,
   lp.custom_color,
-  lp.updated_at
+  lp.updated_at,
+  pl.id AS listing_id,
+  pl.price::text AS listing_price,
+  pl.seller_address AS listing_seller_address,
+  su.display_name AS listing_seller_name,
+  pl.created_at AS listing_created_at
+`;
+
+export const PLOT_FROM_JOINS = `
+  FROM land_plots lp
+  LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+  LEFT JOIN plot_listings pl ON pl.h3_index = lp.h3_index AND pl.status = 'ACTIVE'
+  LEFT JOIN beta_users su ON LOWER(pl.seller_address) = LOWER(su.wallet_address)
 `;
 
 export async function plotsRoutes(app: FastifyInstance): Promise<void> {
@@ -159,8 +208,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     const result = await pool.query<LandPlotRow>(
       `
       SELECT ${PLOT_SELECT_FIELDS}
-      FROM land_plots lp
-      LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+      ${PLOT_FROM_JOINS}
       ORDER BY lp.updated_at DESC
       `,
     );
@@ -183,8 +231,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     const result = await pool.query<LandPlotRow>(
       `
       SELECT ${PLOT_SELECT_FIELDS}
-      FROM land_plots lp
-      LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+      ${PLOT_FROM_JOINS}
       WHERE LOWER(lp.owner_address) = LOWER($1)
       ORDER BY lp.updated_at DESC
       `,
@@ -209,8 +256,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       const result = await pool.query<LandPlotRow>(
         `
         SELECT ${PLOT_SELECT_FIELDS}
-        FROM land_plots lp
-        LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+        ${PLOT_FROM_JOINS}
         WHERE lp.h3_index = $1
         `,
         [h3Index],
@@ -230,10 +276,65 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
         rarity: meta.rarity,
         releasePhase: meta.releasePhase,
         locked: meta.locked,
+        listing: null,
         center: getH3Center(h3Index),
       };
 
       return reply.status(200).send(defaultPlot);
+    },
+  );
+
+  app.get<{ Params: { h3Index: string } }>(
+    '/api/plots/:h3Index/history',
+    async (request, reply) => {
+      const { h3Index } = request.params;
+
+      if (!isValidCell(h3Index)) {
+        return reply.status(400).send({
+          error: 'Invalid h3Index',
+          h3Index,
+        });
+      }
+
+      const result = await pool.query<PlotTransactionRow>(
+        `
+        SELECT
+          t.id,
+          t.h3_index,
+          t.type,
+          t.seller_address,
+          su.display_name AS seller_name,
+          t.buyer_address,
+          bu.display_name AS buyer_name,
+          t.gross_price::text AS gross_price,
+          t.platform_fee::text AS platform_fee,
+          t.net_to_seller::text AS net_to_seller,
+          t.created_at
+        FROM plot_transactions t
+        LEFT JOIN beta_users su ON LOWER(t.seller_address) = LOWER(su.wallet_address)
+        LEFT JOIN beta_users bu ON LOWER(t.buyer_address) = LOWER(bu.wallet_address)
+        WHERE t.h3_index = $1
+        ORDER BY t.created_at DESC
+        LIMIT 20
+        `,
+        [h3Index],
+      );
+
+      const history: PlotTransaction[] = result.rows.map((row) => ({
+        id: row.id,
+        h3Index: row.h3_index,
+        type: row.type,
+        ...(row.seller_address ? { sellerAddress: row.seller_address } : {}),
+        ...(row.seller_name ? { sellerName: row.seller_name } : {}),
+        buyerAddress: row.buyer_address,
+        ...(row.buyer_name ? { buyerName: row.buyer_name } : {}),
+        grossPrice: row.gross_price,
+        platformFee: row.platform_fee,
+        netToSeller: row.net_to_seller,
+        createdAt: row.created_at.toISOString(),
+      }));
+
+      return reply.status(200).send(history);
     },
   );
 
@@ -260,8 +361,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     const existingResult = await pool.query<LandPlotRow>(
       `
       SELECT ${PLOT_SELECT_FIELDS}
-      FROM land_plots lp
-      LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+      ${PLOT_FROM_JOINS}
       WHERE lp.h3_index = $1
       `,
       [h3Index],
@@ -371,7 +471,11 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       )
       VALUES ($1, $2, 'SOLD', $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), $5, $6, $7, NOW())
       ON CONFLICT (h3_index) DO NOTHING
-      RETURNING h3_index, owner_address, NULL::text AS owner_name, status, price, tx_hash, token_id, chain_id, label, description, custom_color, updated_at
+      RETURNING
+        h3_index, owner_address, NULL::text AS owner_name, status, price,
+        tx_hash, token_id, chain_id, label, description, custom_color, updated_at,
+        NULL::uuid AS listing_id, NULL::text AS listing_price, NULL::text AS listing_seller_address,
+        NULL::text AS listing_seller_name, NULL::timestamp AS listing_created_at
       `,
       [
         h3Index,
@@ -388,8 +492,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       const retryExisting = await pool.query<LandPlotRow>(
         `
         SELECT ${PLOT_SELECT_FIELDS}
-        FROM land_plots lp
-        LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+        ${PLOT_FROM_JOINS}
         WHERE lp.h3_index = $1
         `,
         [h3Index],
@@ -453,34 +556,101 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       });
     }
 
-    const geoJson = h3ToGeoJsonPolygon(h3Index);
-
-    const result = await pool.query<LandPlotRow>(
-      `
-      INSERT INTO land_plots (h3_index, owner_address, status, price, geom, updated_at)
-      VALUES ($1, $2, 'SOLD', $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), NOW())
-      ON CONFLICT (h3_index) DO NOTHING
-      RETURNING h3_index, owner_address, $5::text AS owner_name, status, price, tx_hash, token_id, chain_id, label, description, custom_color, updated_at
-      `,
-      [
-        h3Index,
-        user.walletAddress,
-        meta.basePrice,
-        geoJson,
-        user.displayName,
-      ],
-    );
-
-    if (result.rows.length === 0) {
-      return reply.status(409).send({
-        error: 'Plot already claimed or sold',
-        h3Index,
-      });
+    const priceMicro = parseMicroUnits(meta.basePrice);
+    if (priceMicro === null) {
+      return reply.status(500).send({ error: 'Invalid base price configuration' });
     }
 
-    await invalidatePlotsCache();
+    const geoJson = h3ToGeoJsonPolygon(h3Index);
+    const client = await pool.connect();
 
-    return reply.status(201).send(mapRowToLandPlot(result.rows[0]));
+    try {
+      await client.query('BEGIN');
+
+      const buyerRes = await client.query<{ balance: string }>(
+        `
+        SELECT balance::text AS balance
+        FROM beta_users
+        WHERE id = $1
+        FOR UPDATE
+        `,
+        [user.id],
+      );
+
+      if (buyerRes.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return reply.status(401).send({ error: 'Sessão Beta inválida.' });
+      }
+
+      const balanceMicro = parseMicroUnits(buyerRes.rows[0].balance) ?? 0n;
+      if (balanceMicro < priceMicro) {
+        await client.query('ROLLBACK');
+        return reply.status(400).send({
+          error: `Saldo Beta insuficiente. Necessário ${meta.basePrice} ETH Beta.`,
+        });
+      }
+
+      const insertResult = await client.query<LandPlotRow>(
+        `
+        INSERT INTO land_plots (h3_index, owner_address, status, price, geom, updated_at)
+        VALUES ($1, $2, 'SOLD', $3, ST_SetSRID(ST_GeomFromGeoJSON($4), 4326), NOW())
+        ON CONFLICT (h3_index) DO NOTHING
+        RETURNING
+          h3_index, owner_address, $5::text AS owner_name, status, price,
+          tx_hash, token_id, chain_id, label, description, custom_color, updated_at,
+          NULL::uuid AS listing_id, NULL::text AS listing_price, NULL::text AS listing_seller_address,
+          NULL::text AS listing_seller_name, NULL::timestamp AS listing_created_at
+        `,
+        [
+          h3Index,
+          user.walletAddress,
+          meta.basePrice,
+          geoJson,
+          user.displayName,
+        ],
+      );
+
+      if (insertResult.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return reply.status(409).send({
+          error: 'Plot already claimed or sold',
+          h3Index,
+        });
+      }
+
+      const nextBalance = formatMicroUnits(balanceMicro - priceMicro);
+      await client.query(
+        `
+        UPDATE beta_users
+        SET balance = $2
+        WHERE id = $1
+        `,
+        [user.id, nextBalance],
+      );
+
+      await client.query(
+        `
+        INSERT INTO plot_transactions (
+          id, h3_index, type, seller_address, buyer_address, gross_price, platform_fee, net_to_seller
+        )
+        VALUES ($1, $2, 'PRIMARY_CLAIM', NULL, $3, $4, 0, 0)
+        `,
+        [crypto.randomUUID(), h3Index, user.walletAddress, meta.basePrice],
+      );
+
+      await client.query('COMMIT');
+      await invalidatePlotsCache();
+
+      return reply.status(201).send({
+        ...mapRowToLandPlot(insertResult.rows[0]),
+        buyerBalance: nextBalance,
+      });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   });
 
   app.patch<{
@@ -505,8 +675,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
     const existingResult = await pool.query<LandPlotRow>(
       `
       SELECT ${PLOT_SELECT_FIELDS}
-      FROM land_plots lp
-      LEFT JOIN beta_users u ON LOWER(lp.owner_address) = LOWER(u.wallet_address)
+      ${PLOT_FROM_JOINS}
       WHERE lp.h3_index = $1
       `,
       [h3Index],
@@ -577,7 +746,7 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
-    const updateResult = await pool.query<LandPlotRow>(
+    await pool.query(
       `
       UPDATE land_plots
       SET label = $2,
@@ -585,12 +754,20 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
           custom_color = $4,
           updated_at = NOW()
       WHERE h3_index = $1
-      RETURNING h3_index, owner_address, $5::text AS owner_name, status, price, tx_hash, token_id, chain_id, label, description, custom_color, updated_at
       `,
-      [h3Index, nextLabel, nextDescription, nextCustomColor, user.displayName],
+      [h3Index, nextLabel, nextDescription, nextCustomColor],
+    );
+
+    const updatedResult = await pool.query<LandPlotRow>(
+      `
+      SELECT ${PLOT_SELECT_FIELDS}
+      ${PLOT_FROM_JOINS}
+      WHERE lp.h3_index = $1
+      `,
+      [h3Index],
     );
 
     await invalidatePlotsCache();
-    return reply.status(200).send(mapRowToLandPlot(updateResult.rows[0]));
+    return reply.status(200).send(mapRowToLandPlot(updatedResult.rows[0]));
   });
 }

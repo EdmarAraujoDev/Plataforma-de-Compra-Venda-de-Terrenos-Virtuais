@@ -1,13 +1,18 @@
 import type {
   BetaSessionResponse,
   BetaUser,
+  BuyListingResponse,
   LandPlot,
+  MarketplaceListing,
   PlanetStats,
+  PlotTransaction,
   UpdatePlotCustomizationInput,
 } from '@virtual-planet/shared';
 
 const API_BASE_URL =
   import.meta.env.VITE_API_URL || 'http://localhost:3001';
+
+export type MarketplaceSort = 'recent' | 'price_asc' | 'price_desc';
 
 export class ApiError extends Error {
   constructor(
@@ -64,6 +69,22 @@ export async function fetchBetaMe(token: string): Promise<BetaUser> {
   return (await response.json()) as BetaUser;
 }
 
+export async function requestBetaFaucet(token: string): Promise<BetaUser> {
+  const response = await fetch(`${API_BASE_URL}/api/beta-auth/faucet`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao solicitar saldo Beta'),
+      response.status,
+    );
+  }
+
+  return (await response.json()) as BetaUser;
+}
+
 export async function fetchPlanetStats(): Promise<PlanetStats> {
   const response = await fetch(`${API_BASE_URL}/api/planet/stats`);
   if (!response.ok) {
@@ -109,6 +130,21 @@ export async function fetchPlotDetails(h3Index: string): Promise<LandPlot> {
   return (await response.json()) as LandPlot;
 }
 
+export async function fetchPlotHistory(
+  h3Index: string,
+): Promise<PlotTransaction[]> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/plots/${encodeURIComponent(h3Index)}/history`,
+  );
+  if (!response.ok) {
+    throw new ApiError(
+      'Falha ao consultar histórico do lote',
+      response.status,
+    );
+  }
+  return (await response.json()) as PlotTransaction[];
+}
+
 export async function syncMintPlot(
   h3Index: string,
   txHash: string,
@@ -140,7 +176,7 @@ export async function syncMintPlot(
 export async function claimBetaPlot(
   h3Index: string,
   token: string,
-): Promise<LandPlot> {
+): Promise<LandPlot & { buyerBalance?: string }> {
   const response = await fetch(
     `${API_BASE_URL}/api/plots/${encodeURIComponent(h3Index)}/claim-beta`,
     {
@@ -158,7 +194,7 @@ export async function claimBetaPlot(
     );
   }
 
-  return (await response.json()) as LandPlot;
+  return (await response.json()) as LandPlot & { buyerBalance?: string };
 }
 
 export async function updatePlotCustomization(
@@ -189,4 +225,89 @@ export async function updatePlotCustomization(
   }
 
   return (await response.json()) as LandPlot;
+}
+
+export async function fetchMarketplaceListings(
+  sort: MarketplaceSort = 'recent',
+): Promise<MarketplaceListing[]> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/marketplace/listings?sort=${encodeURIComponent(sort)}`,
+  );
+  if (!response.ok) {
+    throw new ApiError(
+      'Falha ao carregar ofertas do mercado',
+      response.status,
+    );
+  }
+  return (await response.json()) as MarketplaceListing[];
+}
+
+export async function createListing(
+  h3Index: string,
+  price: string,
+  token: string,
+): Promise<MarketplaceListing> {
+  const response = await fetch(`${API_BASE_URL}/api/marketplace/listings`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ h3Index, price }),
+  });
+
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao anunciar terreno'),
+      response.status,
+    );
+  }
+
+  return (await response.json()) as MarketplaceListing;
+}
+
+export async function cancelListing(
+  h3Index: string,
+  token: string,
+): Promise<void> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/marketplace/listings/${encodeURIComponent(h3Index)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao cancelar anúncio'),
+      response.status,
+    );
+  }
+}
+
+export async function buyListing(
+  h3Index: string,
+  token: string,
+): Promise<BuyListingResponse> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/marketplace/listings/${encodeURIComponent(h3Index)}/buy`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  );
+
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao comprar terreno no mercado'),
+      response.status,
+    );
+  }
+
+  return (await response.json()) as BuyListingResponse;
 }

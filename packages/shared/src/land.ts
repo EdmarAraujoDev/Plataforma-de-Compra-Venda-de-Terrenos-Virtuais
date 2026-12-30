@@ -1,3 +1,5 @@
+import type { PlotListingSummary } from './marketplace.js';
+
 export type LandPlotStatus =
   | 'AVAILABLE'
   | 'SOLD'
@@ -26,6 +28,7 @@ export interface LandPlot {
   label?: string;
   description?: string;
   customColor?: string;
+  listing?: PlotListingSummary | null;
   tokenId?: string;
   txHash?: string;
   chainId?: number;

@@ -3,6 +3,7 @@ export interface BetaUser {
   handle: string;
   displayName: string;
   walletAddress: string;
+  balance: string;
 }
 
 export interface BetaSessionResponse {

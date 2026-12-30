@@ -12,6 +12,7 @@ import {
   ApiError,
   createBetaSession,
   fetchBetaMe,
+  requestBetaFaucet,
 } from '../services/plotsApi';
 
 const STORAGE_KEY = 'virtual_planet_beta_session';
@@ -30,6 +31,8 @@ interface BetaSessionContextValue {
   closeAuthModal: () => void;
   signIn: (displayName: string) => Promise<StoredSession>;
   signOut: () => void;
+  updateBalance: (balance: string) => void;
+  requestFaucet: () => Promise<BetaUser | null>;
 }
 
 const BetaSessionContext = createContext<BetaSessionContextValue | null>(null);
@@ -123,6 +126,27 @@ export function BetaSessionProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(STORAGE_KEY);
   }, []);
 
+  const updateBalance = useCallback((balance: string) => {
+    setSession((prev) => {
+      if (!prev) return prev;
+      const next: StoredSession = {
+        ...prev,
+        user: { ...prev.user, balance },
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const requestFaucet = useCallback(async () => {
+    if (!session?.token) return null;
+    const updatedUser = await requestBetaFaucet(session.token);
+    const next: StoredSession = { token: session.token, user: updatedUser };
+    setSession(next);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    return updatedUser;
+  }, [session?.token]);
+
   return (
     <BetaSessionContext.Provider
       value={{
@@ -134,6 +158,8 @@ export function BetaSessionProvider({ children }: { children: ReactNode }) {
         closeAuthModal,
         signIn,
         signOut,
+        updateBalance,
+        requestFaucet,
       }}
     >
       {children}

@@ -1,15 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { cellToLatLng, isPentagon } from 'h3-js';
-import type {
-  LandBiome,
-  LandPlot,
-  LandRarity,
-  ReleasePhase,
+import {
+  PLATFORM_FEE_BPS,
+  type LandBiome,
+  type LandPlot,
+  type LandRarity,
+  type PlotTransaction,
+  type ReleasePhase,
 } from '@virtual-planet/shared';
 import { useBetaSession } from '../contexts/BetaSessionContext';
 import {
   ApiError,
+  buyListing,
+  cancelListing,
   claimBetaPlot,
+  createListing,
+  fetchPlotHistory,
   updatePlotCustomization,
 } from '../services/plotsApi';
 
@@ -19,6 +25,8 @@ export interface PlotInspectorProps {
   onClose: () => void;
   onPlotClaimed: (updatedPlot: LandPlot) => void;
   onPlotUpdated: (updatedPlot: LandPlot) => void;
+  onMarketplaceChanged: () => void;
+  onSecondaryPurchase: (updatedPlot: LandPlot) => void;
 }
 
 const BIOME_LABELS: Record<LandBiome, string> = {
@@ -66,8 +74,10 @@ export function PlotInspector({
   onClose,
   onPlotClaimed,
   onPlotUpdated,
+  onMarketplaceChanged,
+  onSecondaryPurchase,
 }: PlotInspectorProps) {
-  const { user, token, openAuthModal } = useBetaSession();
+  const { user, token, openAuthModal, updateBalance } = useBetaSession();
 
   const [copied, setCopied] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
@@ -79,15 +89,50 @@ export function PlotInspector({
   const [colorInput, setColorInput] = useState<string | null>(null);
   const [isSavingCustomization, setIsSavingCustomization] = useState(false);
 
+  const [listPriceInput, setListPriceInput] = useState('0.10');
+  const [isListingBusy, setIsListingBusy] = useState(false);
+  const [isConfirmingBuy, setIsConfirmingBuy] = useState(false);
+  const [isBuyingListing, setIsBuyingListing] = useState(false);
+
+  const [history, setHistory] = useState<PlotTransaction[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+
   useEffect(() => {
     setCopied(false);
     setIsClaiming(false);
     setErrorMessage(null);
     setIsEditing(false);
+    setIsListingBusy(false);
+    setIsConfirmingBuy(false);
+    setIsBuyingListing(false);
     setLabelInput(plot?.label ?? '');
     setDescriptionInput(plot?.description ?? '');
     setColorInput(plot?.customColor ?? null);
   }, [plot?.h3Index, plot?.label, plot?.description, plot?.customColor]);
+
+  useEffect(() => {
+    if (!plot?.h3Index) {
+      setHistory([]);
+      return;
+    }
+
+    let active = true;
+    setIsLoadingHistory(true);
+    fetchPlotHistory(plot.h3Index)
+      .then((items) => {
+        if (active) setHistory(items);
+      })
+      .catch(() => {
+        if (active) setHistory([]);
+      })
+      .finally(() => {
+        if (active) setIsLoadingHistory(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [plot?.h3Index, plot?.ownerAddress, plot?.status]);
 
   useEffect(() => {
     if (!plot) return;
@@ -116,8 +161,18 @@ export function PlotInspector({
       plot.ownerAddress &&
       plot.ownerAddress.toLowerCase() === user.walletAddress.toLowerCase(),
   );
+  const activeListing = plot.listing ?? null;
   const [lat, lng] = cellToLatLng(plot.h3Index);
   const pentagon = isPentagon(plot.h3Index);
+
+  const feeRatio = PLATFORM_FEE_BPS / 10_000;
+  const parsedListPrice = Number(listPriceInput);
+  const isValidListPrice =
+    !Number.isNaN(parsedListPrice) &&
+    parsedListPrice > 0 &&
+    parsedListPrice <= 10000;
+  const estimatedFee = isValidListPrice ? parsedListPrice * feeRatio : 0;
+  const estimatedNet = isValidListPrice ? parsedListPrice - estimatedFee : 0;
 
   const handleCopy = async () => {
     try {
@@ -135,6 +190,9 @@ export function PlotInspector({
 
     try {
       const claimedPlot = await claimBetaPlot(plot.h3Index, authToken);
+      if (claimedPlot.buyerBalance !== undefined) {
+        updateBalance(claimedPlot.buyerBalance);
+      }
       onPlotClaimed(claimedPlot);
     } catch (error) {
       if (error instanceof ApiError) {
@@ -147,7 +205,7 @@ export function PlotInspector({
     }
   };
 
-  const handleBuyClick = () => {
+  const handleBuyPrimaryClick = () => {
     if (!isAvailable || isLocked || isClaiming) return;
 
     if (!token) {
@@ -190,22 +248,120 @@ export function PlotInspector({
     }
   };
 
-  const getButtonLabel = () => {
+  const handleCreateListing = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!token || !isOwner || !isValidListPrice || isListingBusy) return;
+
+    setErrorMessage(null);
+    setIsListingBusy(true);
+
+    try {
+      const created = await createListing(
+        plot.h3Index,
+        listPriceInput.trim(),
+        token,
+      );
+      onPlotUpdated({
+        ...plot,
+        listing: {
+          id: created.id,
+          price: created.price,
+          sellerAddress: created.sellerAddress,
+          sellerName: created.sellerName,
+          createdAt: created.createdAt,
+        },
+      });
+      onMarketplaceChanged();
+    } catch (error) {
+      if (error instanceof ApiError) {
+        setErrorMessage(error.message);
+      } else {
+        setErrorMessage('Falha ao colocar terreno à venda.');
+      }
+    } finally {
+      setIsListingBusy(false);
+    }
+  };
+
+  const handleCancelListing = async () => {
+    if (!token || !isOwner || !activeListing || isListingBusy) return;
+
+    setErrorMessage(null);
+    setIsListingBusy(true);
+
+    try {
+      await cancelListing(plot.h3Index, token);
+      onPlotUpdated({
+        ...plot,
+        listing: null,
+      });
+      onMarketplaceChanged();
+    } catch (error) {
+      if (error instanceof ApiError) {
+        setErrorMessage(error.message);
+      } else {
+        setErrorMessage('Falha ao cancelar anúncio.');
+      }
+    } finally {
+      setIsListingBusy(false);
+    }
+  };
+
+  const executeBuySecondary = async (authToken: string) => {
+    setErrorMessage(null);
+    setIsBuyingListing(true);
+
+    try {
+      const res = await buyListing(plot.h3Index, authToken);
+      updateBalance(res.buyerBalance);
+      onSecondaryPurchase(res.plot);
+      onMarketplaceChanged();
+      setIsConfirmingBuy(false);
+    } catch (error) {
+      if (error instanceof ApiError) {
+        setErrorMessage(error.message);
+      } else {
+        setErrorMessage('Falha ao concluir compra no mercado.');
+      }
+    } finally {
+      setIsBuyingListing(false);
+    }
+  };
+
+  const handleBuySecondaryClick = () => {
+    if (!activeListing || isOwner || isBuyingListing) return;
+
+    if (!token) {
+      openAuthModal((createdSession) => {
+        void executeBuySecondary(createdSession.token);
+      });
+      return;
+    }
+
+    if (!isConfirmingBuy) {
+      setIsConfirmingBuy(true);
+      return;
+    }
+
+    void executeBuySecondary(token);
+  };
+
+  const getPrimaryButtonLabel = () => {
     if (isLoading) return 'Sincronizando lote...';
     if (!isAvailable) return 'Terreno Ocupado';
     if (isOcean) return 'Área Oceânica';
     if (releasePhase > 1) return `Liberação na Fase ${releasePhase}`;
     if (isClaiming) return 'Registrando no PostGIS...';
-    return 'Comprar Terreno';
+    return `Comprar Terreno (${plot.price} ETH Beta)`;
   };
 
-  const canBuy = isAvailable && !isLocked && !isLoading && !isClaiming;
+  const canBuyPrimary = isAvailable && !isLocked && !isLoading && !isClaiming;
   const rarityMeta = RARITY_STYLES[rarity];
 
   return (
     <aside
       aria-label="Inspetor de Lote"
-      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[82vh] flex-col rounded-t-2xl border border-sky-500/25 bg-slate-950/88 p-5 shadow-2xl backdrop-blur-xl transition-all duration-200 md:bottom-auto md:left-auto md:right-5 md:top-16 md:w-96 md:rounded-2xl"
+      className="fixed bottom-0 left-0 right-0 z-20 flex max-h-[84vh] flex-col rounded-t-2xl border border-sky-500/25 bg-slate-950/90 p-5 shadow-2xl backdrop-blur-xl transition-all duration-200 md:bottom-auto md:left-auto md:right-5 md:top-16 md:max-h-[calc(100vh-5rem)] md:w-96 md:rounded-2xl"
     >
       <div className="flex items-start justify-between gap-3 border-b border-slate-800/80 pb-4">
         <div className="min-w-0">
@@ -218,6 +374,11 @@ export function PlotInspector({
             {isOwner && (
               <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
                 Seu terreno
+              </span>
+            )}
+            {activeListing && (
+              <span className="rounded-full border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                À Venda
               </span>
             )}
           </div>
@@ -271,7 +432,7 @@ export function PlotInspector({
           </span>
         </div>
 
-        {/* Descrição personalizada (se houver) */}
+        {/* Descrição personalizada */}
         {plot.description && !isEditing && (
           <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
             <span className="block text-xs text-slate-400">Descrição</span>
@@ -306,38 +467,48 @@ export function PlotInspector({
               className={`mt-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                 isOcean
                   ? 'border border-blue-500/30 bg-blue-500/15 text-blue-300'
-                  : !isAvailable
-                    ? 'border border-purple-500/30 bg-purple-500/15 text-purple-300'
-                    : isLocked
-                      ? 'border border-slate-600/40 bg-slate-700/30 text-slate-300'
-                      : 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                  : activeListing
+                    ? 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                    : !isAvailable
+                      ? 'border border-purple-500/30 bg-purple-500/15 text-purple-300'
+                      : isLocked
+                        ? 'border border-slate-600/40 bg-slate-700/30 text-slate-300'
+                        : 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   isOcean
                     ? 'bg-blue-400'
-                    : !isAvailable
-                      ? 'bg-purple-400'
-                      : isLocked
-                        ? 'bg-slate-400'
-                        : 'bg-emerald-400'
+                    : activeListing
+                      ? 'bg-emerald-400'
+                      : !isAvailable
+                        ? 'bg-purple-400'
+                        : isLocked
+                          ? 'bg-slate-400'
+                          : 'bg-emerald-400'
                 }`}
               />
               {isOcean
                 ? 'Oceano'
-                : !isAvailable
-                  ? 'Ocupado'
-                  : isLocked
-                    ? 'Bloqueado'
-                    : 'Disponível'}
+                : activeListing
+                  ? 'À Venda'
+                  : !isAvailable
+                    ? 'Ocupado'
+                    : isLocked
+                      ? 'Bloqueado'
+                      : 'Disponível'}
             </span>
           </div>
 
           <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-            <span className="block text-xs text-slate-400">Preço Base</span>
+            <span className="block text-xs text-slate-400">
+              {activeListing ? 'Preço de Revenda' : 'Preço Base'}
+            </span>
             <p className="mt-1.5 font-mono text-sm font-semibold text-white">
-              {isOcean ? '—' : `${plot.price} ETH`}
+              {isOcean
+                ? '—'
+                : `${Number(activeListing ? activeListing.price : plot.price).toFixed(2)} ETH`}
             </p>
           </div>
         </div>
@@ -378,7 +549,130 @@ export function PlotInspector({
           )}
         </div>
 
-        {/* Formulário de Personalização (apenas para o dono) */}
+        {/* Dono: Anunciar no Mercado / Gerenciar Anúncio */}
+        {isOwner && !activeListing && (
+          <form
+            onSubmit={handleCreateListing}
+            className="rounded-xl border border-emerald-500/25 bg-slate-900/75 p-3 space-y-2.5"
+          >
+            <span className="block text-xs font-semibold text-emerald-300">
+              Anunciar no Mercado
+            </span>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                step="0.01"
+                min="0.000001"
+                max="10000"
+                value={listPriceInput}
+                onChange={(e) => setListPriceInput(e.target.value)}
+                className="w-full rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5 font-mono text-xs text-white outline-none focus:border-emerald-500/60"
+              />
+              <span className="shrink-0 text-xs text-slate-400">ETH Beta</span>
+            </div>
+            {isValidListPrice && (
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>Taxa (5%): {estimatedFee.toFixed(4)}</span>
+                <span className="text-emerald-300">
+                  Líquido: {estimatedNet.toFixed(4)} ETH
+                </span>
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={!isValidListPrice || isListingBusy}
+              className="w-full rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+            >
+              {isListingBusy ? 'Publicando...' : 'Colocar à venda'}
+            </button>
+          </form>
+        )}
+
+        {isOwner && activeListing && (
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-emerald-200">
+                À venda por {Number(activeListing.price).toFixed(2)} ETH Beta
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={isListingBusy}
+              onClick={() => void handleCancelListing()}
+              className="w-full rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-60"
+            >
+              {isListingBusy ? 'Cancelando...' : 'Cancelar anúncio'}
+            </button>
+          </div>
+        )}
+
+        {/* Outro usuário: Comprar terreno à venda no mercado */}
+        {!isOwner && activeListing && (
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3 space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-emerald-200">
+                Oferta no Mercado
+              </span>
+              <span className="font-mono font-semibold text-white">
+                {Number(activeListing.price).toFixed(2)} ETH Beta
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300">
+              Vendedor:{' '}
+              {activeListing.sellerName ||
+                shortenAddress(activeListing.sellerAddress)}
+            </p>
+            {user && (
+              <p className="text-[11px] text-slate-400">
+                Seu saldo:{' '}
+                <span className="font-mono text-emerald-300">
+                  {Number(user.balance).toFixed(2)} ETH Beta
+                </span>
+              </p>
+            )}
+
+            {isConfirmingBuy ? (
+              <div className="space-y-2 rounded-lg border border-emerald-400/30 bg-slate-950/80 p-2.5 text-[11px]">
+                <p className="text-slate-200">
+                  Confirmar compra por{' '}
+                  <strong className="text-white">
+                    {Number(activeListing.price).toFixed(2)} ETH Beta
+                  </strong>
+                  ? (Inclui taxa da plataforma de 5%).
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={isBuyingListing}
+                    onClick={handleBuySecondaryClick}
+                    className="flex-1 rounded-lg bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                  >
+                    {isBuyingListing ? 'Processando...' : 'Confirmar'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBuyingListing}
+                    onClick={() => setIsConfirmingBuy(false)}
+                    className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:text-white"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isBuyingListing}
+                onClick={handleBuySecondaryClick}
+                className="w-full rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 shadow-[0_0_16px_rgba(34,197,94,0.3)] transition hover:bg-emerald-400 disabled:opacity-60"
+              >
+                Comprar por {Number(activeListing.price).toFixed(2)} ETH Beta
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Personalização (apenas para o dono) */}
         {isOwner && (
           <div className="rounded-xl border border-sky-500/25 bg-slate-900/75 p-3">
             <div className="flex items-center justify-between">
@@ -470,7 +764,7 @@ export function PlotInspector({
                 <button
                   type="submit"
                   disabled={isSavingCustomization}
-                  className="w-full rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                  className="w-full rounded-lg bg-sky-500 px-3 py-2 text-xs font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-60"
                 >
                   {isSavingCustomization ? 'Salvando...' : 'Salvar alterações'}
                 </button>
@@ -478,6 +772,57 @@ export function PlotInspector({
             )}
           </div>
         )}
+
+        {/* Histórico do Lote */}
+        <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
+          <span className="block text-xs font-medium text-slate-300">
+            Histórico de Transações
+          </span>
+          {isLoadingHistory ? (
+            <p className="mt-1.5 text-[11px] text-slate-500">Carregando...</p>
+          ) : history.length === 0 ? (
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              Nenhuma transação registrada ainda.
+            </p>
+          ) : (
+            <ul className="mt-2 space-y-2">
+              {history.map((tx) => (
+                <li
+                  key={tx.id}
+                  className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-2 text-[11px]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`font-semibold ${
+                        tx.type === 'SECONDARY_SALE'
+                          ? 'text-emerald-300'
+                          : 'text-sky-300'
+                      }`}
+                    >
+                      {tx.type === 'SECONDARY_SALE'
+                        ? 'Revenda'
+                        : 'Aquisição Primária'}
+                    </span>
+                    <span className="font-mono text-white">
+                      {Number(tx.grossPrice).toFixed(2)} ETH
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-slate-400">
+                    {tx.sellerAddress
+                      ? `${tx.sellerName || shortenAddress(tx.sellerAddress)} → `
+                      : 'Gênesis → '}
+                    <span className="text-slate-200">
+                      {tx.buyerName || shortenAddress(tx.buyerAddress)}
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-slate-500">
+                    {new Date(tx.createdAt).toLocaleString('pt-BR')}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
 
         {/* Mensagem de erro */}
         {errorMessage && (
@@ -490,21 +835,23 @@ export function PlotInspector({
         )}
       </div>
 
-      {/* Botão de ação principal */}
-      <div className="mt-5 border-t border-slate-800/80 pt-4">
-        <button
-          type="button"
-          disabled={!canBuy}
-          onClick={handleBuyClick}
-          className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
-            canBuy
-              ? 'bg-sky-500 text-slate-950 shadow-[0_0_20px_rgba(14,165,233,0.35)] hover:bg-sky-400'
-              : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-400'
-          }`}
-        >
-          {getButtonLabel()}
-        </button>
-      </div>
+      {/* Botão de compra primária (apenas se disponível) */}
+      {isAvailable && (
+        <div className="mt-5 border-t border-slate-800/80 pt-4">
+          <button
+            type="button"
+            disabled={!canBuyPrimary}
+            onClick={handleBuyPrimaryClick}
+            className={`w-full rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
+              canBuyPrimary
+                ? 'bg-sky-500 text-slate-950 shadow-[0_0_20px_rgba(14,165,233,0.35)] hover:bg-sky-400'
+                : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-400'
+            }`}
+          >
+            {getPrimaryButtonLabel()}
+          </button>
+        </div>
+      )}
     </aside>
   );
 }
