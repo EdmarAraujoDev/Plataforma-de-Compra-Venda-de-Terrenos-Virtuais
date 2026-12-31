@@ -15,9 +15,9 @@ export const MACRO_RESOLUTION = 2;
 export const ACTIVE_RELEASE_PHASE: ReleasePhase = 1;
 
 export const RARITY_BASE_PRICES: Record<LandRarity, string> = {
-  COMMON: '0.010000',
-  RARE: '0.025000',
-  EPIC: '0.060000',
+  COMMON: '15.000000',
+  RARE: '39.000000',
+  EPIC: '89.000000',
 };
 
 export interface PlotMetadata {

@@ -2,14 +2,21 @@ import type {
   BetaSessionResponse,
   BetaUser,
   BuyListingResponse,
+  CheckoutQuote,
+  CuratedPlotItem,
+  ExchangeRatesSnapshot,
   LandPlot,
   MarketplaceListing,
+  PaymentMethod,
   PlanetEconomyStats,
   PlanetStats,
   PlotActivityItem,
+  PlotNeighborhoodAnalytics,
   PlotOverviewItem,
   PlotSearchResult,
   PlotTransaction,
+  ProStrategyOverview,
+  SupportedCurrency,
   UpdatePlotCustomizationInput,
 } from '@virtual-planet/shared';
 
@@ -149,6 +156,20 @@ export async function fetchPlotsOverview(
     );
   }
   return (await response.json()) as PlotOverviewItem[];
+}
+
+export async function fetchPlotsByBbox(
+  bbox: [number, number, number, number],
+  signal?: AbortSignal,
+): Promise<LandPlot[]> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/plots?bbox=${encodeURIComponent(bbox.join(','))}`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new ApiError('Falha ao carregar lotes da região', response.status);
+  }
+  return (await response.json()) as LandPlot[];
 }
 
 export async function fetchPlotsByParents(
@@ -379,5 +400,99 @@ export async function buyListing(
     );
   }
 
+  return (await response.json()) as BuyListingResponse;
+}
+
+export async function fetchCuratedPlots(): Promise<CuratedPlotItem[]> {
+  const response = await fetch(`${API_BASE_URL}/api/plots/curated`);
+  if (!response.ok) {
+    throw new ApiError(
+      'Falha ao carregar recomendações do planeta',
+      response.status,
+    );
+  }
+  return (await response.json()) as CuratedPlotItem[];
+}
+
+export async function fetchPlotAnalytics(
+  h3Index: string,
+): Promise<PlotNeighborhoodAnalytics> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/plots/${encodeURIComponent(h3Index)}/analytics`,
+  );
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao carregar análise do lote'),
+      response.status,
+    );
+  }
+  return (await response.json()) as PlotNeighborhoodAnalytics;
+}
+
+export async function fetchProStrategyOverview(): Promise<ProStrategyOverview> {
+  const response = await fetch(`${API_BASE_URL}/api/planet/pro-strategy`);
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao carregar painel estratégico'),
+      response.status,
+    );
+  }
+  return (await response.json()) as ProStrategyOverview;
+}
+
+export async function fetchExchangeRates(): Promise<ExchangeRatesSnapshot> {
+  const response = await fetch(`${API_BASE_URL}/api/rates`);
+  if (!response.ok) {
+    throw new ApiError(
+      'Falha ao carregar cotações de câmbio',
+      response.status,
+    );
+  }
+  return (await response.json()) as ExchangeRatesSnapshot;
+}
+
+export async function createPaymentQuote(
+  input: {
+    h3Index: string;
+    paymentMethod: PaymentMethod;
+    payCurrency: SupportedCurrency;
+  },
+  token: string,
+): Promise<CheckoutQuote> {
+  const response = await fetch(`${API_BASE_URL}/api/payments/quote`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(input),
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao gerar cotação'),
+      response.status,
+    );
+  }
+  return (await response.json()) as CheckoutQuote;
+}
+
+export async function confirmBetaPayment(
+  quoteId: string,
+  token: string,
+): Promise<BuyListingResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/payments/confirm-beta`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ quoteId }),
+  });
+  if (!response.ok) {
+    throw new ApiError(
+      await parseErrorMessage(response, 'Falha ao confirmar pagamento'),
+      response.status,
+    );
+  }
   return (await response.json()) as BuyListingResponse;
 }

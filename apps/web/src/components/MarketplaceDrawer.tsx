@@ -3,6 +3,7 @@ import type {
   LandRarity,
   MarketplaceListing,
 } from '@virtual-planet/shared';
+import { useCurrency } from '../contexts/CurrencyContext';
 import type { MarketplaceSort } from '../services/plotsApi';
 
 export interface MarketplaceDrawerProps {
@@ -53,6 +54,8 @@ export function MarketplaceDrawer({
   onClose,
   onSelectListing,
 }: MarketplaceDrawerProps) {
+  const { formatPrice } = useCurrency();
+
   if (!isOpen) return null;
 
   const handleItemClick = (h3Index: string) => {
@@ -166,7 +169,7 @@ export function MarketplaceDrawer({
                 </div>
 
                 <span className="shrink-0 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] font-semibold tabular-nums text-emerald-300">
-                  {Number(item.price).toFixed(3)} ETH
+                  {formatPrice(item.price)}
                 </span>
               </button>
             );

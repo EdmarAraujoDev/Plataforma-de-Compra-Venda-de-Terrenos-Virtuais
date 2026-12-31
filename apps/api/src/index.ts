@@ -4,8 +4,10 @@ import rateLimit from '@fastify/rate-limit';
 import { env } from './config/env.js';
 import { initDatabase, pool } from './db/postgres.js';
 import { redis } from './db/redis.js';
+import { analyticsRoutes } from './routes/analytics.js';
 import { betaAuthRoutes } from './routes/betaAuth.js';
 import { marketplaceRoutes } from './routes/marketplace.js';
+import { paymentsRoutes } from './routes/payments.js';
 import { plotsRoutes } from './routes/plots.js';
 
 const app = Fastify({ logger: true });
@@ -81,6 +83,8 @@ app.get('/health', async (_request, reply) => {
 });
 
 await app.register(betaAuthRoutes);
+await app.register(paymentsRoutes);
+await app.register(analyticsRoutes);
 await app.register(plotsRoutes);
 await app.register(marketplaceRoutes);
 

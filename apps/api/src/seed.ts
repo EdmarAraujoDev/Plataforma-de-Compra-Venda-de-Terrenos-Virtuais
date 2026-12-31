@@ -59,9 +59,9 @@ async function runSeed() {
       await pool.query(
         `
         INSERT INTO plot_transactions (
-          id, h3_index, type, seller_address, buyer_address, gross_price, platform_fee, net_to_seller
+          id, h3_index, type, seller_address, buyer_address, gross_price, platform_fee, net_to_seller, payment_method, paid_currency, paid_amount, fx_rate
         )
-        VALUES ($1, $2, 'PRIMARY_CLAIM', NULL, $3, $4, 0, 0)
+        VALUES ($1, $2, 'PRIMARY_CLAIM', NULL, $3, $4, 0, 0, 'BALANCE', 'USD', $4, 1)
         `,
         [crypto.randomUUID(), h3Index, ownerAddress, meta.basePrice],
       );

@@ -526,20 +526,47 @@ export async function plotsRoutes(app: FastifyInstance): Promise<void> {
 
       if (rawBbox) {
         const parts = rawBbox.split(',').map(Number);
-        if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) {
+        if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
           return reply.status(400).send({ error: 'Invalid bbox format' });
         }
-        const [minLng, minLat, maxLng, maxLat] = parts;
-        const result = await pool.query<LandPlotRow>(
-          `
-          SELECT ${PLOT_SELECT_FIELDS}
-          ${PLOT_FROM_JOINS}
-          WHERE ST_Intersects(lp.geom, ST_MakeEnvelope($1, $2, $3, $4, 4326))
-          ORDER BY lp.updated_at DESC
-          LIMIT 2000
-          `,
-          [minLng, minLat, maxLng, maxLat],
-        );
+
+        const clamp = (val: number, min: number, max: number) =>
+          Math.max(min, Math.min(max, val));
+
+        const minLng = clamp(parts[0], -180, 180);
+        const minLat = clamp(parts[1], -85, 85);
+        const maxLng = clamp(parts[2], -180, 180);
+        const maxLat = clamp(parts[3], -85, 85);
+
+        const south = Math.min(minLat, maxLat);
+        const north = Math.max(minLat, maxLat);
+
+        const result =
+          minLng <= maxLng
+            ? await pool.query<LandPlotRow>(
+                `
+                SELECT ${PLOT_SELECT_FIELDS}
+                ${PLOT_FROM_JOINS}
+                WHERE ST_Intersects(lp.geom, ST_MakeEnvelope($1, $2, $3, $4, 4326))
+                ORDER BY lp.updated_at DESC
+                LIMIT 2000
+                `,
+                [minLng, south, maxLng, north],
+              )
+            : await pool.query<LandPlotRow>(
+                `
+                SELECT ${PLOT_SELECT_FIELDS}
+                ${PLOT_FROM_JOINS}
+                WHERE (
+                  ST_Intersects(lp.geom, ST_MakeEnvelope($1, $2, 180, $4, 4326))
+                  OR ST_Intersects(lp.geom, ST_MakeEnvelope(-180, $2, $3, $4, 4326))
+                )
+                ORDER BY lp.updated_at DESC
+                LIMIT 2000
+                `,
+                [minLng, south, maxLng, north],
+              );
+
         return reply
           .status(200)
           .send(

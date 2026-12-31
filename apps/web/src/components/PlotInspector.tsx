@@ -1,20 +1,29 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { cellToLatLng } from 'h3-js';
 import {
+  CURRENCY_META,
+  getAccessibleRarityDescription,
   PLATFORM_FEE_BPS,
+  resolvePlotLocationName,
   type LandBiome,
   type LandPlot,
   type LandRarity,
+  type NeighborCellStatus,
+  type PlotNeighborhoodAnalytics,
   type PlotTransaction,
   type ReleasePhase,
 } from '@virtual-planet/shared';
 import { useBetaSession } from '../contexts/BetaSessionContext';
+import { useCurrency } from '../contexts/CurrencyContext';
+import { useExperienceMode } from '../contexts/ExperienceModeContext';
 import {
   ApiError,
   buyListing,
   cancelListing,
   claimBetaPlot,
   createListing,
+  fetchPlotAnalytics,
   fetchPlotHistory,
   updatePlotCustomization,
 } from '../services/plotsApi';
@@ -22,9 +31,14 @@ import {
 export interface PlotInspectorProps {
   plot: LandPlot | null;
   isLoading?: boolean;
+  connectedCount?: number;
   onClose: () => void;
   onGlobalView?: () => void;
   onNotify?: (message: string) => void;
+  onOpenCheckout: () => void;
+  onOpenGuide?: (tab?: 'value' | 'areas' | 'choose' | 'how') => void;
+  onExpandTerritory?: (h3Index: string) => void;
+  onOpenDeed?: () => void;
   onPlotClaimed: (updatedPlot: LandPlot) => void;
   onPlotUpdated: (updatedPlot: LandPlot) => void;
   onMarketplaceChanged: () => void;
@@ -70,20 +84,130 @@ function shortenAddress(address: string): string {
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
 }
 
+const NEIGHBOR_COLORS: Record<NeighborCellStatus['status'], string> = {
+  AVAILABLE: '#1e293b',
+  SOLD: '#f59e0b',
+  LISTED: '#10b981',
+  OCEAN: '#0c4a6e',
+};
+
+function NeighborRadarSvg({
+  neighbors,
+}: {
+  neighbors: NeighborCellStatus[];
+}) {
+  const cx = 56;
+  const cy = 52;
+  const hexRadius = 12;
+  const ringDist = 23;
+
+  const hexPoints = (x: number, y: number, r: number) => {
+    const pts: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const angle = (Math.PI / 3) * i - Math.PI / 6;
+      pts.push(
+        `${(x + r * Math.cos(angle)).toFixed(1)},${(y + r * Math.sin(angle)).toFixed(1)}`,
+      );
+    }
+    return pts.join(' ');
+  };
+
+  return (
+    <svg viewBox="0 0 112 104" className="h-[88px] w-[96px] shrink-0">
+      {neighbors.slice(0, 6).map((n, idx) => {
+        const angle = (Math.PI / 3) * idx - Math.PI / 2;
+        const nx = cx + ringDist * Math.cos(angle);
+        const ny = cy + ringDist * Math.sin(angle);
+        return (
+          <polygon
+            key={n.h3Index}
+            points={hexPoints(nx, ny, hexRadius)}
+            fill={NEIGHBOR_COLORS[n.status]}
+            fillOpacity={0.85}
+            stroke="#475569"
+            strokeWidth="1"
+          >
+            <title>{`${n.h3Index}: ${n.status}`}</title>
+          </polygon>
+        );
+      })}
+      <polygon
+        points={hexPoints(cx, cy, hexRadius)}
+        fill="#22D3EE"
+        fillOpacity={0.35}
+        stroke="#22D3EE"
+        strokeWidth="1.8"
+      />
+    </svg>
+  );
+}
+
+function PriceSparklineSvg({
+  points,
+}: {
+  points: PlotNeighborhoodAnalytics['recentPricePoints'];
+}) {
+  if (points.length < 2) {
+    return (
+      <p className="text-[10px] text-slate-500">
+        Histórico de preços insuficiente para curva.
+      </p>
+    );
+  }
+  const w = 236;
+  const h = 36;
+  const pad = 4;
+  const vals = points.map((p) => Number(p.price));
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const range = max - min || 0.005;
+
+  const d = points
+    .map((p, i) => {
+      const x = pad + (i / (points.length - 1)) * (w - pad * 2);
+      const y =
+        pad + (h - pad * 2) - ((Number(p.price) - min) / range) * (h - pad * 2);
+      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="h-9 w-full">
+      <path
+        d={d}
+        fill="none"
+        stroke="#22D3EE"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export function PlotInspector({
   plot,
   isLoading = false,
+  connectedCount = 0,
   onClose,
   onGlobalView,
   onNotify,
+  onOpenCheckout,
+  onOpenGuide,
+  onExpandTerritory,
+  onOpenDeed,
   onPlotClaimed,
   onPlotUpdated,
   onMarketplaceChanged,
   onSecondaryPurchase,
 }: PlotInspectorProps) {
   const { user, token, openAuthModal, updateBalance } = useBetaSession();
+  const { isPro } = useExperienceMode();
+  const { currency, convertUsd, toUsd, formatPrice, formatWithAnchor } =
+    useCurrency();
 
   const [copied, setCopied] = useState(false);
+  const [showTechDetails, setShowTechDetails] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -96,7 +220,7 @@ export function PlotInspector({
   const [colorInput, setColorInput] = useState<string | null>(null);
   const [isSavingCustomization, setIsSavingCustomization] = useState(false);
 
-  const [listPriceInput, setListPriceInput] = useState('0.05');
+  const [listPriceInput, setListPriceInput] = useState('50');
   const [isListingBusy, setIsListingBusy] = useState(false);
   const [isConfirmingBuy, setIsConfirmingBuy] = useState(false);
   const [isBuyingListing, setIsBuyingListing] = useState(false);
@@ -106,6 +230,7 @@ export function PlotInspector({
 
   useEffect(() => {
     setCopied(false);
+    setShowTechDetails(false);
     setIsClaiming(false);
     setErrorMessage(null);
     setOpenAccordion(null);
@@ -115,7 +240,12 @@ export function PlotInspector({
     setLabelInput(plot?.label ?? '');
     setDescriptionInput(plot?.description ?? '');
     setColorInput(plot?.customColor ?? null);
-  }, [plot?.h3Index, plot?.label, plot?.description, plot?.customColor]);
+    if (plot?.price) {
+      const converted = convertUsd(plot.price);
+      const decimals = CURRENCY_META[currency].decimals;
+      setListPriceInput(converted.toFixed(decimals));
+    }
+  }, [plot?.h3Index, plot?.label, plot?.description, plot?.customColor, plot?.price, currency, convertUsd]);
 
   useEffect(() => {
     if (!plot?.h3Index) {
@@ -154,6 +284,13 @@ export function PlotInspector({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [plot, onClose]);
 
+  const analyticsQuery = useQuery({
+    queryKey: ['plot-analytics', plot?.h3Index],
+    queryFn: () => fetchPlotAnalytics(plot!.h3Index),
+    enabled: Boolean(plot && isPro && plot.biome !== 'OCEAN'),
+    staleTime: 15_000,
+  });
+
   if (!plot) return null;
 
   const isAvailable =
@@ -163,23 +300,31 @@ export function PlotInspector({
   const releasePhase: ReleasePhase = plot.releasePhase ?? 1;
   const isOcean = biome === 'OCEAN';
   const isLocked = Boolean(plot.locked) || isOcean || releasePhase > 1;
+  const [lat, lng] = cellToLatLng(plot.h3Index);
+  const locationName = resolvePlotLocationName(lat, lng, plot.h3Index);
+  const accessibleDesc = getAccessibleRarityDescription(rarity, biome);
   const isOwner = Boolean(
     user &&
       plot.ownerAddress &&
       plot.ownerAddress.toLowerCase() === user.walletAddress.toLowerCase(),
   );
   const activeListing = plot.listing ?? null;
-  const [lat, lng] = cellToLatLng(plot.h3Index);
 
   const feePercent = PLATFORM_FEE_BPS / 100;
   const feeRatio = PLATFORM_FEE_BPS / 10_000;
   const parsedListPrice = Number(listPriceInput);
+  const usdEquivalentForListing = toUsd(parsedListPrice, currency);
   const isValidListPrice =
     !Number.isNaN(parsedListPrice) &&
     parsedListPrice > 0 &&
-    parsedListPrice <= 10000;
-  const estimatedFee = isValidListPrice ? parsedListPrice * feeRatio : 0;
-  const estimatedNet = isValidListPrice ? parsedListPrice - estimatedFee : 0;
+    usdEquivalentForListing > 0 &&
+    usdEquivalentForListing <= 100000;
+  const estimatedFeeUsd = isValidListPrice
+    ? usdEquivalentForListing * feeRatio
+    : 0;
+  const estimatedNetUsd = isValidListPrice
+    ? usdEquivalentForListing - estimatedFeeUsd
+    : 0;
 
   const handleCopy = async () => {
     try {
@@ -217,13 +362,13 @@ export function PlotInspector({
     if (!isAvailable || isLocked || isClaiming) return;
 
     if (!token) {
-      openAuthModal((createdSession) => {
-        void executeClaim(createdSession.token);
+      openAuthModal(() => {
+        onOpenCheckout();
       });
       return;
     }
 
-    void executeClaim(token);
+    onOpenCheckout();
   };
 
   const handleSaveCustomization = async (event: FormEvent) => {
@@ -266,7 +411,7 @@ export function PlotInspector({
     try {
       const created = await createListing(
         plot.h3Index,
-        listPriceInput.trim(),
+        usdEquivalentForListing.toFixed(6),
         token,
       );
       onPlotUpdated({
@@ -345,18 +490,13 @@ export function PlotInspector({
     if (!activeListing || isOwner || isBuyingListing) return;
 
     if (!token) {
-      openAuthModal((createdSession) => {
-        void executeBuySecondary(createdSession.token);
+      openAuthModal(() => {
+        onOpenCheckout();
       });
       return;
     }
 
-    if (!isConfirmingBuy) {
-      setIsConfirmingBuy(true);
-      return;
-    }
-
-    void executeBuySecondary(token);
+    onOpenCheckout();
   };
 
   const getPrimaryButtonLabel = () => {
@@ -365,14 +505,12 @@ export function PlotInspector({
     if (isOcean) return 'Área Oceânica';
     if (releasePhase > 1) return `Liberação na Fase ${releasePhase}`;
     if (isClaiming) return 'Registrando...';
-    return 'Comprar Terreno';
+    return isPro ? 'Comprar Terreno' : 'Garantir este Terreno';
   };
 
   const canBuyPrimary = isAvailable && !isLocked && !isLoading && !isClaiming;
   const rarityMeta = RARITY_STYLES[rarity];
-  const displayPrice = Number(
-    activeListing ? activeListing.price : plot.price,
-  );
+  const anchorPriceStr = activeListing ? activeListing.price : plot.price;
 
   return (
     <aside
@@ -413,46 +551,60 @@ export function PlotInspector({
       </div>
 
       <div className="mt-2.5 flex-1 overflow-y-auto pr-0.5">
-        {/* 2. h3Index grande em font-mono com ícone de copiar */}
-        <div className="flex items-center gap-2">
-          <p className="truncate font-mono text-lg font-bold tracking-tight tabular-nums text-white">
-            {plot.h3Index}
-          </p>
-          <button
-            type="button"
-            onClick={handleCopy}
-            title="Copiar h3Index"
-            className="shrink-0 rounded p-1 text-slate-400 transition hover:bg-slate-800/60 hover:text-[#22D3EE]"
-          >
-            {copied ? (
-              <span className="text-[10px] font-semibold text-emerald-400">
-                ✓
-              </span>
-            ) : (
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 20 20"
-                fill="currentColor"
-                className="h-4 w-4"
-              >
-                <path d="M7 3.5A1.5 1.5 0 0 1 8.5 2h3.879a1.5 1.5 0 0 1 1.06.44l3.122 3.12A1.5 1.5 0 0 1 17 6.622V12.5a1.5 1.5 0 0 1-1.5 1.5h-1v-3.379a3 3 0 0 0-.879-2.121L10.5 5.379A3 3 0 0 0 8.379 4.5H7v-1Z" />
-                <path d="M4.5 6A1.5 1.5 0 0 0 3 7.5v9A1.5 1.5 0 0 0 4.5 18h7a1.5 1.5 0 0 0 1.5-1.5v-5.879a1.5 1.5 0 0 0-.44-1.06L9.44 6.439A1.5 1.5 0 0 0 8.378 6H4.5Z" />
-              </svg>
-            )}
-          </button>
-        </div>
-
-        {/* Nome personalizado (se houver) */}
+        {/* 2. Identidade humana da região + h3Index (completo no Pro ou sob toggle no Explorar) */}
+        <h3 className="text-base font-bold leading-snug text-white">
+          {plot.label || locationName}
+        </h3>
         {plot.label && (
-          <p className="mt-0.5 truncate text-xs font-semibold text-[#22D3EE]">
-            {plot.label}
-          </p>
+          <p className="mt-0.5 text-[11px] text-slate-400">{locationName}</p>
         )}
 
-        {/* 3. Lat / Lng */}
-        <p className="mt-1 font-mono text-xs tabular-nums text-slate-400">
-          Lat: {lat.toFixed(4)}, Lng: {lng.toFixed(4)}
-        </p>
+        {!isPro && (
+          <p className="mt-1 text-xs text-slate-300">{accessibleDesc}</p>
+        )}
+
+        {isPro || showTechDetails ? (
+          <div className="mt-2 rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="truncate font-mono text-xs font-semibold tabular-nums text-cyan-300">
+                {plot.h3Index}
+              </p>
+              <button
+                type="button"
+                onClick={handleCopy}
+                title="Copiar h3Index"
+                className="shrink-0 rounded p-1 text-slate-400 transition hover:bg-slate-800/60 hover:text-[#22D3EE]"
+              >
+                {copied ? (
+                  <span className="text-[10px] font-semibold text-emerald-400">
+                    ✓
+                  </span>
+                ) : (
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 20 20"
+                    fill="currentColor"
+                    className="h-3.5 w-3.5"
+                  >
+                    <path d="M7 3.5A1.5 1.5 0 0 1 8.5 2h3.879a1.5 1.5 0 0 1 1.06.44l3.122 3.12A1.5 1.5 0 0 1 17 6.622V12.5a1.5 1.5 0 0 1-1.5 1.5h-1v-3.379a3 3 0 0 0-.879-2.121L10.5 5.379A3 3 0 0 0 8.379 4.5H7v-1Z" />
+                    <path d="M4.5 6A1.5 1.5 0 0 0 3 7.5v9A1.5 1.5 0 0 0 4.5 18h7a1.5 1.5 0 0 0 1.5-1.5v-5.879a1.5 1.5 0 0 0-.44-1.06L9.44 6.439A1.5 1.5 0 0 0 8.378 6H4.5Z" />
+                  </svg>
+                )}
+              </button>
+            </div>
+            <p className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-400">
+              Lat: {lat.toFixed(4)}, Lng: {lng.toFixed(4)} · Res 5
+            </p>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setShowTechDetails(true)}
+            className="mt-1.5 text-[11px] font-medium text-slate-400 underline decoration-slate-600 underline-offset-2 hover:text-cyan-300"
+          >
+            Ver detalhes técnicos
+          </button>
+        )}
 
         {/* 4. Linha com 3 badges arredondados (Bioma verde, Raridade âmbar/magenta, Fase azul) */}
         <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -469,6 +621,11 @@ export function PlotInspector({
           <span className="rounded-md border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
             Fase {releasePhase}
           </span>
+          {connectedCount >= 2 && (
+            <span className="rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+              Bloco conectado · {connectedCount} terrenos
+            </span>
+          )}
         </div>
 
         {/* 5. Divisor */}
@@ -501,28 +658,55 @@ export function PlotInspector({
               }`}
             />
             {isOcean
-              ? 'Oceano'
+              ? 'Área Oceânica'
               : activeListing
-                ? 'À venda'
+                ? isPro
+                  ? 'À venda'
+                  : `À venda por ${activeListing.sellerName || shortenAddress(activeListing.sellerAddress)}`
                 : !isAvailable
                   ? isOwner
                     ? 'Seu terreno'
-                    : 'Ocupado'
+                    : isPro
+                      ? 'Ocupado'
+                      : 'Já possui dono'
                   : isLocked
-                    ? 'Bloqueado'
-                    : 'Disponível'}
+                    ? `Aguardando Fase ${releasePhase}`
+                    : isPro
+                      ? 'Disponível'
+                      : 'Disponível para você'}
           </span>
         </div>
 
         {/* 7. Preço grande em destaque */}
         <div className="mt-3">
-          <p className="font-mono text-2xl font-bold tabular-nums text-white">
-            {isOcean ? '—' : `${displayPrice.toFixed(3).replace(/0+$/, '').replace(/\.$/, '.00')} ETH`}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-mono text-2xl font-bold tabular-nums text-white">
+              {isOcean ? '—' : formatPrice(anchorPriceStr)}
+            </p>
+            {(isAvailable || Boolean(activeListing)) && !isLocked && onOpenGuide && (
+              <button
+                type="button"
+                onClick={() => onOpenGuide('choose')}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-300 underline decoration-cyan-500/40 underline-offset-2 hover:text-cyan-200"
+              >
+                <span>Como escolher?</span>
+              </button>
+            )}
+          </div>
+          {!isOcean && isPro && currency !== 'USD' && (
+            <p className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-400">
+              Âncora: {formatWithAnchor(anchorPriceStr)}
+            </p>
+          )}
         </div>
 
         {/* 8. Botão CTA largo em ciano #22D3EE com texto #050816 bold */}
         <div className="mt-3.5">
+          {isAvailable && !isPro && !isLocked && (
+            <p className="mb-2 text-[11px] text-slate-400">
+              Inclui taxa da plataforma de {(PLATFORM_FEE_BPS / 100).toFixed(0)}% · Registro imediato na sua conta Beta
+            </p>
+          )}
           {isAvailable ? (
             <button
               type="button"
@@ -537,44 +721,14 @@ export function PlotInspector({
               {getPrimaryButtonLabel()}
             </button>
           ) : !isOwner && activeListing ? (
-            isConfirmingBuy ? (
-              <div className="space-y-2 rounded-xl border border-emerald-400/30 bg-slate-900/90 p-2.5 text-xs">
-                <p className="text-slate-200">
-                  Confirmar compra por{' '}
-                  <strong className="font-mono tabular-nums text-white">
-                    {Number(activeListing.price).toFixed(3)} ETH
-                  </strong>
-                  ?
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={isBuyingListing}
-                    onClick={handleBuySecondaryClick}
-                    className="flex-1 rounded-lg bg-[#22D3EE] px-3 py-1.5 font-bold text-[#050816] hover:bg-cyan-300 disabled:opacity-60"
-                  >
-                    {isBuyingListing ? 'Processando...' : 'Confirmar'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBuyingListing}
-                    onClick={() => setIsConfirmingBuy(false)}
-                    className="rounded-lg border border-slate-400/20 px-3 py-1.5 text-slate-300 hover:text-white"
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={isBuyingListing}
-                onClick={handleBuySecondaryClick}
-                className="w-full rounded-xl bg-[#22D3EE] px-4 py-2.5 text-sm font-bold text-[#050816] transition hover:bg-cyan-300 disabled:opacity-60"
-              >
-                Comprar por {Number(activeListing.price).toFixed(3)} ETH
-              </button>
-            )
+            <button
+              type="button"
+              disabled={isBuyingListing}
+              onClick={handleBuySecondaryClick}
+              className="w-full rounded-xl bg-[#22D3EE] px-4 py-2.5 text-sm font-bold text-[#050816] transition hover:bg-cyan-300 disabled:opacity-60"
+            >
+              Comprar por {formatPrice(activeListing.price)}
+            </button>
           ) : isOwner && activeListing ? (
             <button
               type="button"
@@ -584,9 +738,32 @@ export function PlotInspector({
             >
               {isListingBusy
                 ? 'Cancelando...'
-                : `Cancelar anúncio (${Number(activeListing.price).toFixed(3)} ETH)`}
+                : `Cancelar anúncio (${formatPrice(activeListing.price)})`}
             </button>
           ) : null}
+
+          {isOwner && (
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              {onExpandTerritory && (
+                <button
+                  type="button"
+                  onClick={() => onExpandTerritory(plot.h3Index)}
+                  className="min-h-[34px] rounded-lg border border-amber-400/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/20"
+                >
+                  Expandir território
+                </button>
+              )}
+              {onOpenDeed && (
+                <button
+                  type="button"
+                  onClick={onOpenDeed}
+                  className="min-h-[34px] rounded-lg border border-cyan-400/35 bg-cyan-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+                >
+                  Ver Escritura
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 9. Rodapé pequeno: Proprietário + Taxa de plataforma */}
@@ -615,6 +792,83 @@ export function PlotInspector({
           </div>
         )}
 
+        {/* 9b. Bloco Análise Estratégica do Lote (Modo Pro) */}
+        {isPro && !isOcean && (
+          <div className="mt-3.5 rounded-xl border border-cyan-500/20 bg-slate-950/65 p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                Análise Estratégica
+              </span>
+              {analyticsQuery.data && (
+                <span
+                  title="Índice factual calculado com base na ocupação de vizinhos, escassez do setor e raridade."
+                  className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-cyan-200"
+                >
+                  Ocupação {analyticsQuery.data.occupationScore}/100
+                </span>
+              )}
+            </div>
+
+            {analyticsQuery.isLoading ? (
+              <p className="mt-2 text-[11px] text-slate-400">
+                Calculando vizinhança e piso...
+              </p>
+            ) : analyticsQuery.data ? (
+              <div className="mt-2.5 space-y-2.5">
+                <div className="flex items-center gap-2.5">
+                  <NeighborRadarSvg neighbors={analyticsQuery.data.ring1Neighbors} />
+                  <div className="min-w-0 flex-1 space-y-1 text-[11px]">
+                    <p className="font-medium text-slate-200">
+                      {analyticsQuery.data.ring1Sold}/{analyticsQuery.data.ring1Total} vizinhos ocupados
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      {analyticsQuery.data.ring2Sold}/{analyticsQuery.data.ring2Total} no entorno (anel 2)
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      Setor: {analyticsQuery.data.sectorOccupationPercent.toFixed(1)}% ocupado
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                  <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2 py-1.5">
+                    <span className="text-slate-400">Piso ({rarityMeta.label})</span>
+                    <p className="font-mono font-semibold tabular-nums text-emerald-300">
+                      {analyticsQuery.data.rarityFloorPrice
+                        ? formatPrice(analyticsQuery.data.rarityFloorPrice)
+                        : 'Sem ofertas'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2 py-1.5">
+                    <span className="text-slate-400">Spread vs piso</span>
+                    <p
+                      className={`font-mono font-semibold tabular-nums ${
+                        analyticsQuery.data.spreadVsFloorPercent !== null &&
+                        analyticsQuery.data.spreadVsFloorPercent <= 0
+                          ? 'text-emerald-400'
+                          : 'text-slate-200'
+                      }`}
+                    >
+                      {analyticsQuery.data.spreadVsFloorPercent !== null
+                        ? `${analyticsQuery.data.spreadVsFloorPercent > 0 ? '+' : ''}${analyticsQuery.data.spreadVsFloorPercent.toFixed(1)}%`
+                        : '—'}
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="mb-1 text-[10px] text-slate-400">
+                    Histórico recente ({rarityMeta.label} / setor)
+                  </p>
+                  <PriceSparklineSvg
+                    points={analyticsQuery.data.recentPricePoints}
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+
         {/* 10. Acordeões compactos recolhíveis */}
         <div className="mt-3.5 space-y-1.5 border-t border-slate-400/15 pt-3">
           {isOwner && !activeListing && (
@@ -639,19 +893,28 @@ export function PlotInspector({
                   <div className="flex items-center gap-2">
                     <input
                       type="number"
-                      step="0.005"
+                      step={currency === 'ETH' ? '0.0001' : '1'}
                       min="0.000001"
-                      max="10000"
+                      max="1000000"
                       value={listPriceInput}
                       onChange={(e) => setListPriceInput(e.target.value)}
                       className="w-full rounded-lg border border-slate-400/20 bg-slate-950 px-2.5 py-1.5 font-mono tabular-nums text-white outline-none focus:border-[#22D3EE]"
                     />
-                    <span className="shrink-0 text-slate-400">ETH</span>
+                    <span className="shrink-0 font-mono text-slate-400">
+                      {currency}
+                    </span>
                   </div>
                   {isValidListPrice && (
-                    <p className="font-mono text-[10px] tabular-nums text-slate-400">
-                      Líquido ({100 - feePercent}%): {estimatedNet.toFixed(4)} ETH
-                    </p>
+                    <div className="space-y-0.5 font-mono text-[10px] tabular-nums text-slate-400">
+                      {currency !== 'USD' && (
+                        <p>
+                          Âncora salva: ≈ ${usdEquivalentForListing.toFixed(2)} USD
+                        </p>
+                      )}
+                      <p>
+                        Líquido ({100 - feePercent}%): {formatPrice(estimatedNetUsd)}
+                      </p>
+                    </div>
                   )}
                   <button
                     type="submit"
@@ -773,7 +1036,7 @@ export function PlotInspector({
                               : 'Primária'}
                           </span>
                           <span className="font-mono tabular-nums text-white">
-                            {Number(tx.grossPrice).toFixed(3)} ETH
+                            {formatPrice(tx.grossPrice)}
                           </span>
                         </div>
                         <p className="mt-0.5 truncate text-slate-400">

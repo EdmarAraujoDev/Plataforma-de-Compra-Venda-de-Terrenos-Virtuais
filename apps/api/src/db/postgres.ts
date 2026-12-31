@@ -102,4 +102,44 @@ export async function initDatabase(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_land_plots_geom
     ON land_plots USING GIST (geom);
   `);
+
+  // Multi-Moeda & Checkout Universal (migração não destrutiva)
+  await pool.query(`
+    ALTER TABLE beta_users ALTER COLUMN balance SET DEFAULT 500.000000;
+  `);
+
+  await pool.query(`
+    ALTER TABLE plot_transactions
+      ADD COLUMN IF NOT EXISTS payment_method VARCHAR(16) DEFAULT 'BALANCE';
+    ALTER TABLE plot_transactions
+      ADD COLUMN IF NOT EXISTS paid_currency VARCHAR(8) DEFAULT 'USD';
+    ALTER TABLE plot_transactions
+      ADD COLUMN IF NOT EXISTS paid_amount NUMERIC(18, 6);
+    ALTER TABLE plot_transactions
+      ADD COLUMN IF NOT EXISTS fx_rate NUMERIC(18, 8) DEFAULT 1;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS payment_quotes (
+      id UUID PRIMARY KEY,
+      user_id UUID NOT NULL REFERENCES beta_users(id) ON DELETE CASCADE,
+      h3_index VARCHAR(20) NOT NULL,
+      purchase_type VARCHAR(24) NOT NULL
+        CHECK (purchase_type IN ('PRIMARY_CLAIM', 'SECONDARY_SALE')),
+      payment_method VARCHAR(16) NOT NULL,
+      anchor_amount_usd NUMERIC(18, 6) NOT NULL,
+      pay_currency VARCHAR(8) NOT NULL,
+      pay_amount NUMERIC(18, 6) NOT NULL,
+      fx_rate NUMERIC(18, 8) NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'COMPLETED', 'EXPIRED')),
+      expires_at TIMESTAMP NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_payment_quotes_user_status
+    ON payment_quotes (user_id, status, expires_at DESC);
+  `);
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { LandRarity, PlotSearchResult } from '@virtual-planet/shared';
+import { useCurrency } from '../contexts/CurrencyContext';
 import { searchPlots } from '../services/plotsApi';
 
 export interface PlotSearchBarProps {
@@ -52,6 +53,7 @@ function getStatusBadge(item: PlotSearchResult): {
 }
 
 export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
+  const { formatPrice } = useCurrency();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PlotSearchResult[]>([]);
   const [isOpen, setIsOpen] = useState(false);
@@ -212,7 +214,7 @@ export function PlotSearchBar({ onSelectResult }: PlotSearchBarProps) {
                     <span className="font-mono text-[10px] tabular-nums text-slate-300">
                       {item.biome === 'OCEAN'
                         ? '—'
-                        : `${Number(item.listingPrice ?? item.price).toFixed(3)} ETH`}
+                        : formatPrice(item.listingPrice ?? item.price)}
                     </span>
                   </div>
                 </button>

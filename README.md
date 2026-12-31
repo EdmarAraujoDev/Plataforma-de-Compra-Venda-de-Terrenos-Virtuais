@@ -1,12 +1,12 @@
 # Plataforma de Compra e Venda de Terrenos Virtuais
 
-Plataforma de planeta virtual geodésico em escala urbana (**Uber H3 Resolução 5**) com globo 3D interativo, LOD hierárquico dinâmico, backend espacial PostgreSQL/PostGIS, cache Redis e marketplace secundário off-chain.
+Plataforma de planeta virtual geodésico em escala urbana (**Uber H3 Resolução 5**) com globo 3D **MapLibre GL JS v5** (satélite real + relevo 3D + atmosfera), geração de malha em **Web Worker**, arquitetura **Dual-Mode (Explorar vs. Pro)**, sistema **Multi-Moeda ancorado em USD** e backend espacial **PostgreSQL/PostGIS + Redis**.
 
 ## Estrutura do Monorepo
 
-- `apps/web`: Vite + React + TypeScript + Tailwind CSS + Three.js (`@react-three/fiber`, `@react-three/drei`) + `h3-js` + `wagmi`/`viem`.
+- `apps/web`: Vite + React + TypeScript + Tailwind CSS + MapLibre GL JS v5 (`globe` projection) + `h3-js` (Web Worker) + `@tanstack/react-query` + `wagmi`/`viem`.
 - `apps/api`: Node.js + Fastify + TypeScript + PostgreSQL/PostGIS (`pg`) + Redis (`ioredis`) + `@fastify/rate-limit`.
-- `packages/shared`: Tipos compartilhados, máscara real da Terra (`world-atlas`), regras determinísticas de bioma/raridade/fase (`PLOT_RESOLUTION = 5`) e ABI/helpers Web3.
+- `packages/shared`: Tipos compartilhados, máscara real da Terra (`world-atlas`), regras determinísticas de bioma/raridade/fase (`PLOT_RESOLUTION = 5`), catálogo offline de regiões (`regionNames`), helpers Multi-Moeda USD e ABI/helpers Web3.
 - `packages/contracts`: Hardhat + TypeScript + `@openzeppelin/contracts` (Solidity `0.8.24`) pronto para Base Sepolia.
 
 ## Como rodar localmente
@@ -34,14 +34,18 @@ pnpm --filter @virtual-planet/api seed
 pnpm dev
 ```
 - Frontend: `http://localhost:5173`
+- Deep-link de terreno: `http://localhost:5173/?plot=<h3Index>`
 - API + Health Check (Postgres + Redis): `http://localhost:3001/health`
 
-## Recursos prontos na Beta off-chain
+## Principais Recursos
 
-- **Globo Terrestre 3D com LOD Dinâmico**: visão orbital em Resolução 2 até escala de cidade em Resolução 5 (`6.174` lotes na Fase 1 — Gênesis) com culling e proteção multi-touch.
-- **Sessão Beta por Apelido**: criação de perfil local (`POST /api/beta-auth/session`), saldo simulado (`5.000000 ETH`) e faucet (`+1 ETH`, máx. `20 ETH`).
-- **Compra Primária e Personalização**: `claim-beta` transacional, painel **Meus Terrenos** com fly-to orbital e edição de `label`, `description` e `customColor` refletida no globo.
-- **Marketplace Secundário e Economia**: listagem, cancelamento e compra atômica com taxa de plataforma (`PLATFORM_FEE_BPS = 500`, `5%`), histórico de transações, busca (`Ctrl+K`), filtros combinados e Painel Econômico.
+- **Globo 3D MapLibre + Web Worker H3**: projeção `globe`, satélite Esri, relevo 3D Terrarium, LOD dinâmico (Res 2 orbital → Res 5 cidade) e **Efeito Império** com fusão visual de territórios vizinhos (`cellsToMultiPolygon`) e rótulos em zoom alto.
+- **Landing Page + Transição Instantânea**: página inicial cinematográfica sobre o globo ao vivo com `flyTo` para a Fase 1 — Gênesis sem recarregar o mapa.
+- **Dual-Mode (Explorar vs. Pro, atalho `P`)**:
+  - **Explorar**: HUD limpo, recomendações guiadas (`GET /api/plots/curated`) e linguagem acessível.
+  - **Pro**: Terminal Estratégico recolhível (`GET /api/planet/pro-strategy`), radar hexagonal de vizinhança (`GET /api/plots/:h3Index/analytics`), gráficos SVG puros, mapa de calor de demanda e filtros combinados.
+- **Multi-Moeda USD + Checkout Universal (Beta)**: âncora em USD (`COMMON: $15`, `RARE: $39`, `EPIC: $89`), cotações ao vivo cacheadas no Redis (`GET /api/rates`), trava de cotação por 3 minutos (`POST /api/payments/quote`) e liquidação atômica (`POST /api/payments/confirm-beta`) suportando **Pix (BRL)**, **Cartão (BRL/USD/EUR/GBP)**, **Cripto (USDC/ETH)** e **Saldo Beta ($500 USD iniciais + faucet +$100)**.
+- **Guia Estratégico & Escritura Digital**: modal **"Dicas de Compra"** (atalho `?`), pulso luminoso pós-compra no globo e **Escritura Digital** compartilhável com exportação PNG nativa (1080×1350 via Canvas 2D).
 
 ## Retomar os Contratos Web3 (On-Chain)
 

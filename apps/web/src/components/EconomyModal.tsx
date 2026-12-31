@@ -9,6 +9,7 @@ import {
   fetchPlanetActivity,
   fetchPlanetEconomy,
 } from '../services/plotsApi';
+import { useCurrency } from '../contexts/CurrencyContext';
 
 export interface EconomyModalProps {
   isOpen: boolean;
@@ -62,6 +63,7 @@ export function EconomyModal({
   onClose,
   onSelectPlot,
 }: EconomyModalProps) {
+  const { formatPrice } = useCurrency();
   const [economy, setEconomy] = useState<PlanetEconomyStats | null>(null);
   const [activity, setActivity] = useState<PlotActivityItem[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -157,11 +159,11 @@ export function EconomyModal({
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5">
               <span className="text-[11px] text-slate-400">Volume Total</span>
               <p className="mt-1 font-mono text-base font-semibold text-white">
-                {economy ? `${Number(economy.totalVolume).toFixed(2)} ETH` : '...'}
+                {economy ? formatPrice(economy.totalVolume) : '...'}
               </p>
               <p className="mt-1 text-[10px] text-slate-400">
-                Prim: {economy ? Number(economy.primaryVolume).toFixed(2) : '0.00'} • Sec:{' '}
-                {economy ? Number(economy.secondaryVolume).toFixed(2) : '0.00'}
+                Prim: {economy ? formatPrice(economy.primaryVolume) : '—'} • Sec:{' '}
+                {economy ? formatPrice(economy.secondaryVolume) : '—'}
               </p>
             </div>
 
@@ -170,9 +172,7 @@ export function EconomyModal({
                 Tesouraria Simulada
               </span>
               <p className="mt-1 font-mono text-base font-semibold text-emerald-300">
-                {economy
-                  ? `${Number(economy.simulatedTreasury).toFixed(4)} ETH`
-                  : '...'}
+                {economy ? formatPrice(economy.simulatedTreasury) : '...'}
               </p>
               <p className="mt-1 text-[10px] text-slate-400">
                 Taxas de 5% ({economy?.secondarySalesCount ?? 0} revendas)
@@ -185,13 +185,13 @@ export function EconomyModal({
               </span>
               <p className="mt-1 font-mono text-base font-semibold text-sky-300">
                 {economy?.floorPrice
-                  ? `${Number(economy.floorPrice).toFixed(2)} ETH`
+                  ? formatPrice(economy.floorPrice)
                   : 'Sem anúncios'}
               </p>
               <p className="mt-1 text-[10px] text-slate-400">
                 Média sec.:{' '}
                 {economy?.averageSecondaryPrice
-                  ? `${Number(economy.averageSecondaryPrice).toFixed(2)} ETH`
+                  ? formatPrice(economy.averageSecondaryPrice)
                   : '—'}
               </p>
             </div>
@@ -264,7 +264,7 @@ export function EconomyModal({
                         </td>
                         <td className="py-2.5 text-right font-mono text-sky-300">
                           {row.floorPrice
-                            ? `${Number(row.floorPrice).toFixed(2)} ETH`
+                            ? formatPrice(row.floorPrice)
                             : '—'}
                         </td>
                       </tr>
@@ -358,14 +358,14 @@ export function EconomyModal({
                           </span>
                           {isSecondary && (
                             <span className="ml-2 text-emerald-400/80">
-                              (taxa: {Number(item.platformFee).toFixed(4)} ETH)
+                              (taxa: {formatPrice(item.platformFee)})
                             </span>
                           )}
                         </p>
                       </div>
 
                       <span className="shrink-0 font-mono text-xs font-semibold text-white">
-                        {Number(item.grossPrice).toFixed(2)} ETH
+                        {formatPrice(item.grossPrice)}
                       </span>
                     </button>
                   );

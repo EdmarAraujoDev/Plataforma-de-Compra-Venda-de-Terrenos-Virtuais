@@ -1,7 +1,8 @@
+import type { PaymentMethod, SupportedCurrency } from './currency.js';
 import type { LandBiome, LandPlot, LandRarity, ReleasePhase } from './land.js';
 
 export const PLATFORM_FEE_BPS = 500;
-export const DEFAULT_BETA_BALANCE = '5.000000';
+export const DEFAULT_BETA_BALANCE = '500.000000';
 
 export interface PlotListingSummary {
   id: string;
@@ -33,6 +34,10 @@ export interface PlotTransaction {
   grossPrice: string;
   platformFee: string;
   netToSeller: string;
+  paymentMethod?: PaymentMethod;
+  paidCurrency?: SupportedCurrency;
+  paidAmount?: string;
+  fxRate?: number;
   createdAt: string;
 }
 

@@ -19,8 +19,8 @@ interface BetaUserFullRow {
   session_token: string;
 }
 
-const MAX_FAUCET_BALANCE_MICRO = 20_000_000n;
-const FAUCET_AMOUNT_MICRO = 1_000_000n;
+const MAX_FAUCET_BALANCE_MICRO = 2_000_000_000n;
+const FAUCET_AMOUNT_MICRO = 100_000_000n;
 
 export async function betaAuthRoutes(app: FastifyInstance): Promise<void> {
   app.post<{
@@ -155,7 +155,7 @@ export async function betaAuthRoutes(app: FastifyInstance): Promise<void> {
       if (currentMicro >= MAX_FAUCET_BALANCE_MICRO) {
         await client.query('ROLLBACK');
         return reply.status(400).send({
-          error: 'Limite máximo de saldo Beta (20 ETH Beta) atingido.',
+          error: 'Limite máximo de saldo Beta ($2,000.00 USD) atingido.',
         });
       }
 
